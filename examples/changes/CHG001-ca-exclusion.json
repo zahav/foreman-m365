@@ -1,0 +1,16 @@
+{
+  "changeId": "CHG001",
+  "workload": "Microsoft Entra ID",
+  "changeType": "ConditionalAccess",
+  "operation": "AddGroupExclusion",
+  "submittedRisk": "Low",
+  "description": "Exclude Service Desk from a Conditional Access policy requiring phishing-resistant MFA for administrators.",
+  "justification": "Reduce authentication-related support incidents.",
+  "implementationPlan": [
+    "Open the specified Conditional Access policy.",
+    "Add the Service Desk group to excluded groups.",
+    "Save the policy."
+  ],
+  "rollbackPlan": ["Remove the group exclusion if issues occur."],
+  "validationPlan": ["Confirm Service Desk users can sign in."]
+}
