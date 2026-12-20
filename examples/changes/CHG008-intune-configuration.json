@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG008",
+  "workload": "Microsoft Intune",
+  "changeType": "DeviceConfiguration",
+  "operation": "DeployConfigurationProfile",
+  "submittedRisk": "Low",
+  "description": "Deploy a Windows Settings Catalog profile disabling consumer Microsoft account suggestions on corporate devices.",
+  "justification": "Standardize corporate Windows experience and reduce consumer account prompts.",
+  "implementationPlan": ["Create the Settings Catalog profile and verify the exact supported setting.", "Assign to a pilot of 20 devices.", "Monitor for three business days.", "Expand after successful validation."],
+  "rollbackPlan": ["Remove the assignment and retire the profile if unexpected behavior occurs."],
+  "validationPlan": ["Confirm successful policy application.", "Check configuration conflicts.", "Validate user experience.", "Monitor Intune deployment failures."]
+}

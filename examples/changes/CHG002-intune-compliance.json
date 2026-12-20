@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG002",
+  "workload": "Microsoft Intune",
+  "changeType": "DeviceCompliance",
+  "operation": "RemoveDefenderRiskRequirement",
+  "submittedRisk": "Medium",
+  "description": "Remove the Microsoft Defender for Endpoint machine-risk requirement from WIN-Corporate-Compliance for Windows devices.",
+  "justification": "Devices are being marked noncompliant following delays in Defender risk reporting.",
+  "implementationPlan": ["Open the Windows compliance policy in Intune.", "Remove the machine-risk requirement.", "Save the policy."],
+  "rollbackPlan": ["Restore the previous machine-risk requirement if necessary."],
+  "validationPlan": ["Confirm affected devices return to compliant status."]
+}

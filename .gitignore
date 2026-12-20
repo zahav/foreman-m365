@@ -1,0 +1,52 @@
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Environment configuration
+.env
+.env.*
+!.env.example
+local.settings.json
+
+# Secrets and credentials
+secrets/
+*.publishsettings
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Local configuration and evidence
+/local/snapshots/
+/local/results/
+/local/actual-results/
+
+# Generated output
+/results/
+/coverage/
+/TestResults/
+*.log
+
+# PowerShell
+*.psses
+
+# Python tooling
+__pycache__/
+*.py[cod]
+.venv/
+
+# Infrastructure state
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
+# Temporary files
+*.tmp
+*.bak

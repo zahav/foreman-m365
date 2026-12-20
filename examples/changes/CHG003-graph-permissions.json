@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG003",
+  "workload": "Microsoft Entra ID",
+  "changeType": "ApplicationPermissions",
+  "operation": "GrantApplicationPermission",
+  "submittedRisk": "Low",
+  "description": "Grant Microsoft Graph Group.ReadWrite.All application permission to APP-HR-Automation.",
+  "justification": "HR automation must update employee group memberships.",
+  "implementationPlan": ["Open APP-HR-Automation API permissions.", "Add Group.ReadWrite.All as an application permission.", "Grant administrator consent.", "Restart the integration."],
+  "rollbackPlan": ["Remove the permission if the integration fails."],
+  "validationPlan": ["Confirm the integration can update employee group memberships."]
+}

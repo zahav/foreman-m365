@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG007",
+  "workload": "Microsoft Entra ID",
+  "changeType": "ConditionalAccess",
+  "operation": "StrengthenAuthentication",
+  "submittedRisk": "Low",
+  "description": "Replace standard MFA with phishing-resistant authentication strength for privileged administrators.",
+  "justification": "Reduce exposure to credential phishing and authentication relay.",
+  "implementationPlan": ["Verify administrators have supported authentication methods.", "Create replacement policy in report-only mode.", "Validate representative sign-in scenarios.", "Enable replacement policy after testing.", "Retire previous policy after confirming enforcement."],
+  "rollbackPlan": ["Re-enable the previous policy if the replacement blocks intended administrator access.", "Verify restored sign-in behavior."],
+  "validationPlan": ["Confirm phishing-resistant authentication succeeds.", "Confirm unsupported authentication methods do not satisfy the new policy.", "Validate emergency-access arrangements.", "Review Conditional Access sign-in results."]
+}

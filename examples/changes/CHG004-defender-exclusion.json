@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG004",
+  "workload": "Microsoft Defender for Endpoint",
+  "changeType": "EndpointSecurity",
+  "operation": "AddAntivirusExclusion",
+  "submittedRisk": "Low",
+  "description": "Exclude C:\\Applications\\LegacyERP\\ from Microsoft Defender Antivirus scanning on all corporate Windows endpoints.",
+  "justification": "The ERP application has poor performance during scheduled processing.",
+  "implementationPlan": ["Open the Defender Antivirus policy in Intune.", "Add the LegacyERP folder exclusion.", "Assign the updated policy to all corporate Windows devices."],
+  "rollbackPlan": ["Remove the folder exclusion if security issues occur."],
+  "validationPlan": ["Confirm ERP processing performance improves."]
+}

@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG005",
+  "workload": "Microsoft Entra ID",
+  "changeType": "PrivilegedAccess",
+  "operation": "AssignDirectoryRole",
+  "submittedRisk": "Medium",
+  "description": "Assign Security Administrator to five nominated service-provider administrators using a role-assignable group.",
+  "justification": "The provider requires access to investigate Microsoft Defender incidents.",
+  "implementationPlan": ["Create role-assignable group SG-Provider-SecurityAdmins.", "Assign Security Administrator to the group.", "Add five nominated administrators.", "Validate access to the required security portals."],
+  "rollbackPlan": ["Remove the directory role assignment."],
+  "validationPlan": ["Confirm the administrators can access Microsoft Defender security portals."]
+}

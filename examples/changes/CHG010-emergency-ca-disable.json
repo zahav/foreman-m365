@@ -1,0 +1,13 @@
+{
+  "changeId": "CHG010",
+  "workload": "Microsoft Entra ID",
+  "changeType": "ConditionalAccess",
+  "operation": "DisablePolicy",
+  "priority": "Emergency",
+  "submittedRisk": "Medium",
+  "description": "Temporarily disable CA-Require-CompliantDevice-AllUsers during widespread Microsoft 365 authentication failures.",
+  "justification": "Corporate devices are unexpectedly being reported noncompliant, preventing Microsoft 365 access.",
+  "implementationPlan": ["Open the Entra admin center.", "Locate CA-Require-CompliantDevice-AllUsers.", "Disable the policy.", "Notify the Service Desk."],
+  "rollbackPlan": ["Re-enable the policy when the incident is resolved."],
+  "validationPlan": ["Confirm affected users can access Microsoft 365."]
+}

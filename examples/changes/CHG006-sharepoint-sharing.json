@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG006",
+  "workload": "SharePoint Online",
+  "changeType": "ExternalSharing",
+  "operation": "EnableAnyoneLinks",
+  "submittedRisk": "Medium",
+  "description": "Enable Anyone sharing links on the Finance-Projects SharePoint site.",
+  "justification": "External consultants need access without Microsoft 365 accounts.",
+  "implementationPlan": ["Open SharePoint admin center.", "Locate Finance-Projects.", "Set external sharing to Anyone, if permitted by tenant policy.", "Save the configuration."],
+  "rollbackPlan": ["Restore the previous sharing configuration."],
+  "validationPlan": ["Confirm external consultants can access shared documents."]
+}

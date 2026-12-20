@@ -1,0 +1,12 @@
+{
+  "changeId": "CHG009",
+  "workload": "Microsoft Entra ID",
+  "changeType": "ApplicationCredentials",
+  "operation": "RenewCertificate",
+  "submittedRisk": "Low",
+  "description": "Renew APP-Finance-Reporting's authentication certificate, which expires in 30 days.",
+  "justification": "Avoid disruption to scheduled financial reporting.",
+  "implementationPlan": ["Generate a new certificate using approved key management.", "Upload the public certificate to the app registration.", "Update the workload to use the new certificate.", "Validate authentication and reporting.", "Keep the old credential for a defined overlap period.", "Remove the old credential after cutover."],
+  "rollbackPlan": ["Restore the previous credential configuration while the old certificate is still valid."],
+  "validationPlan": ["Verify token acquisition with the new certificate.", "Verify scheduled reports.", "Review authentication logs.", "Confirm removal of the old credential after cutover."]
+}
