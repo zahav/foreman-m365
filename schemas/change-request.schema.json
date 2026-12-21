@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Foreman Change Request",
+  "type": "object",
+  "required": [
+    "changeId",
+    "workload",
+    "changeType",
+    "operation",
+    "description",
+    "justification",
+    "implementationPlan",
+    "rollbackPlan",
+    "validationPlan"
+  ],
+  "properties": {
+    "changeId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workload": {
+      "type": "string",
+      "minLength": 1
+    },
+    "changeType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "operation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "justification": {
+      "type": "string"
+    },
+    "implementationPlan": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rollbackPlan": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "validationPlan": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "submittedRisk": {
+      "type": "string"
+    },
+    "priority": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

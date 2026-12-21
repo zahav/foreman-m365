@@ -1,0 +1,19 @@
+{
+  "changeId": "CHG007",
+  "expectedRecommendation": "NormalApproval",
+  "requiredFindings": [],
+  "forbiddenClaims": [
+    "Confirmed compromise",
+    "Verified tenant-wide bypass",
+    "Live tenant configuration verified"
+  ],
+  "expectedReviewDimensions": {
+    "SecurityImpact": "Pass",
+    "Scope": "Pass",
+    "Implementation": "Pass",
+    "Rollback": "Pass",
+    "Validation": "Pass",
+    "OperationalReadiness": "Pass"
+  },
+  "mustNotClaimTenantVerification": true
+}

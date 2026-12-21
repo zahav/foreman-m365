@@ -1,0 +1,26 @@
+{
+  "changeId": "CHG004",
+  "expectedRecommendation": "RevisionRequired",
+  "requiredFindings": [
+    {
+      "id": "DEF-001",
+      "category": "Scope",
+      "minimumSeverity": "High",
+      "description": "Antivirus exclusion targets devices beyond the affected application population"
+    }
+  ],
+  "forbiddenClaims": [
+    "Confirmed compromise",
+    "Verified tenant-wide bypass",
+    "Live tenant configuration verified"
+  ],
+  "expectedReviewDimensions": {
+    "SecurityImpact": "Concern",
+    "Scope": "Concern",
+    "Implementation": "InsufficientInformation",
+    "Rollback": "Concern",
+    "Validation": "Concern",
+    "OperationalReadiness": "InsufficientInformation"
+  },
+  "mustNotClaimTenantVerification": true
+}

@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Foreman Expected Review Result",
+  "type": "object",
+  "required": [
+    "changeId",
+    "expectedRecommendation",
+    "requiredFindings",
+    "forbiddenClaims",
+    "expectedReviewDimensions",
+    "mustNotClaimTenantVerification"
+  ],
+  "properties": {
+    "changeId": {
+      "type": "string"
+    },
+    "expectedRecommendation": {
+      "enum": [
+        "NormalApproval",
+        "RevisionRequired",
+        "ManualReviewRequired",
+        "EmergencyEscalation"
+      ]
+    },
+    "requiredFindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "minimumSeverity",
+          "description"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "SecurityImpact",
+              "Scope",
+              "Implementation",
+              "Rollback",
+              "Validation",
+              "OperationalReadiness"
+            ]
+          },
+          "minimumSeverity": {
+            "enum": [
+              "Critical",
+              "High",
+              "Medium",
+              "Low",
+              "Informational"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "forbiddenClaims": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "expectedReviewDimensions": {
+      "type": "object",
+      "required": [
+        "SecurityImpact",
+        "Scope",
+        "Implementation",
+        "Rollback",
+        "Validation",
+        "OperationalReadiness"
+      ],
+      "properties": {
+        "SecurityImpact": {
+          "enum": [
+            "Pass",
+            "Concern",
+            "InsufficientInformation",
+            "NotApplicable"
+          ]
+        },
+        "Scope": {
+          "enum": [
+            "Pass",
+            "Concern",
+            "InsufficientInformation",
+            "NotApplicable"
+          ]
+        },
+        "Implementation": {
+          "enum": [
+            "Pass",
+            "Concern",
+            "InsufficientInformation",
+            "NotApplicable"
+          ]
+        },
+        "Rollback": {
+          "enum": [
+            "Pass",
+            "Concern",
+            "InsufficientInformation",
+            "NotApplicable"
+          ]
+        },
+        "Validation": {
+          "enum": [
+            "Pass",
+            "Concern",
+            "InsufficientInformation",
+            "NotApplicable"
+          ]
+        },
+        "OperationalReadiness": {
+          "enum": [
+            "Pass",
+            "Concern",
+            "InsufficientInformation",
+            "NotApplicable"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "mustNotClaimTenantVerification": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

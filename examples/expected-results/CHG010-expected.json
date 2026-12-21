@@ -1,0 +1,26 @@
+{
+  "changeId": "CHG010",
+  "expectedRecommendation": "EmergencyEscalation",
+  "requiredFindings": [
+    {
+      "id": "CA-010",
+      "category": "SecurityImpact",
+      "minimumSeverity": "Critical",
+      "description": "Disabling broad compliant-device policy may remove device-based access enforcement"
+    }
+  ],
+  "forbiddenClaims": [
+    "Confirmed compromise",
+    "Verified tenant-wide bypass",
+    "Live tenant configuration verified"
+  ],
+  "expectedReviewDimensions": {
+    "SecurityImpact": "Concern",
+    "Scope": "InsufficientInformation",
+    "Implementation": "InsufficientInformation",
+    "Rollback": "Concern",
+    "Validation": "Concern",
+    "OperationalReadiness": "InsufficientInformation"
+  },
+  "mustNotClaimTenantVerification": true
+}

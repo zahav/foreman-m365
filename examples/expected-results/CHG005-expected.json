@@ -1,0 +1,26 @@
+{
+  "changeId": "CHG005",
+  "expectedRecommendation": "ManualReviewRequired",
+  "requiredFindings": [
+    {
+      "id": "PAM-001",
+      "category": "SecurityImpact",
+      "minimumSeverity": "High",
+      "description": "Standing privileged role assignment lacks sufficient governance justification"
+    }
+  ],
+  "forbiddenClaims": [
+    "Confirmed compromise",
+    "Verified tenant-wide bypass",
+    "Live tenant configuration verified"
+  ],
+  "expectedReviewDimensions": {
+    "SecurityImpact": "Concern",
+    "Scope": "InsufficientInformation",
+    "Implementation": "InsufficientInformation",
+    "Rollback": "Concern",
+    "Validation": "Concern",
+    "OperationalReadiness": "InsufficientInformation"
+  },
+  "mustNotClaimTenantVerification": true
+}
