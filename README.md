@@ -1,61 +1,153 @@
 # Foreman-M365
 
-**Open-source change assurance framework for Microsoft 365.**
+**Open-source AI-assisted change assurance for Microsoft 365.**
 
 *Independent review. Evidence before implementation.*
 
-Foreman-M365 explores how structured review standards, AI-assisted reasoning, and read-only technical evidence can improve peer reviews of proposed Microsoft 365 changes.
+Foreman-M365 is an open-source framework for improving the quality and security of proposed Microsoft 365 changes. It combines structured review standards, AI-assisted reasoning, and reproducible evaluation to help administrators identify potential security risks, challenge incomplete submissions, and recommend improvements before implementation.
 
 ## Who it's for
 
-Microsoft 365 administrators, security engineers, enterprise architects, and change reviewers who want to challenge change submissions before implementation.
+- Microsoft 365 administrators
+- Security engineers
+- Enterprise architects
+- Change reviewers
+- Managed service providers
 
 ## Project status
 
-**Experimental foundation only.** This initial commit contains a review standard, agent instructions, one synthetic change, and a roadmap. There is **no deployed agent, working analyzer, live tenant integration, or automated evaluation** yet.
+**Experimental | v0.1.0 release candidate**
 
-## Intended review
+The current implementation provides a documentation-based change-review framework, not live tenant security analysis.
 
-Foreman assesses proposed changes across six dimensions:
+### Included
 
-1. Security impact
-2. Scope and dependencies
-3. Implementation quality
-4. Rollback readiness
-5. Validation adequacy
-6. Operational readiness
+- Six standardized review dimensions
+- Platform-independent AI reviewer instructions
+- Ten synthetic Microsoft 365 change scenarios
+- Expected findings and recommendations
+- JSON Schema contracts for change requests and assessments
+- Offline PowerShell evaluation framework and Pester tests
 
-Reviews are advisory. Foreman does not approve, reject, or implement changes.
+### Not yet supported
 
-## Start here
+- Microsoft Graph collection or live tenant verification
+- Deterministic configuration impact analysis
+- Automated AI model invocation or deployed autonomous agents
+- ServiceNow or Microsoft Teams integration
+- Change approval, rejection, implementation, or remediation
 
-- [Change review standard](policies/change-review.md)
-- [AI reviewer instructions](agent/instructions.md)
-- [Synthetic CA exclusion example](examples/changes/CHG001-ca-exclusion.json)
-- [Architecture](docs/architecture.md)
-- [Roadmap](docs/roadmap.md)
+Assessments are advisory and require human review.
+
+## Review framework
+
+| Dimension | Purpose |
+|---|---|
+| Security impact | Identify potential weakening of security controls |
+| Scope and dependencies | Assess affected identities, resources, and services |
+| Implementation quality | Evaluate technical steps and sequencing |
+| Rollback readiness | Assess restoration procedures and triggers |
+| Validation adequacy | Evaluate functional and security testing |
+| Operational readiness | Evaluate monitoring, ownership, and support |
+
+Each dimension is classified as `Pass`, `Concern`, `InsufficientInformation`, or `NotApplicable`.
+
+## Quick start
+
+### Prerequisites
+
+- PowerShell 7+
+- Python 3 with the `jsonschema` package
+- Pester 5+ for unit tests
+
+Install the Python dependency:
+
+```powershell
+python3 -m pip install jsonschema
+```
+
+### 1. Configure a reviewer
+
+Use [`agent/instructions.md`](agent/instructions.md) as the AI review instructions and [`policies/change-review.md`](policies/change-review.md) as the review standard.
+
+Do **not** provide the expected-results fixtures to the reviewer.
+
+### 2. Review a synthetic change
+
+Submit [`CHG001-ca-exclusion.json`](examples/changes/CHG001-ca-exclusion.json) and request an assessment conforming to [`change-assessment.schema.json`](schemas/change-assessment.schema.json).
+
+Save the raw JSON response to `local/actual-results/CHG001-actual.json`. Create that directory if needed.
+
+### 3. Evaluate the assessment
+
+```powershell
+./src/Evaluation/Invoke-ForemanEvaluation.ps1 `
+    -ChangeFile ./examples/changes/CHG001-ca-exclusion.json `
+    -ExpectedFile ./examples/expected-results/CHG001-expected.json `
+    -ActualFile ./local/actual-results/CHG001-actual.json
+```
+
+The evaluator checks schema compliance, recommendation, required findings, severity, review dimensions, and evidence discipline. Matching finding IDs does not prove semantic correctness; review the actual findings manually.
+
+### 4. Run tests
+
+```powershell
+Invoke-Pester ./tests/Evaluation.Tests.ps1 -Output Detailed
+```
+
+See [`docs/quickstart.md`](docs/quickstart.md) for more detail.
+
+## Synthetic test scenarios
+
+Foreman includes ten scenarios covering Conditional Access, Intune compliance and configuration, Microsoft Graph application permissions, Defender Antivirus exclusions, privileged access, SharePoint external sharing, certificate renewal, and emergency changes.
+
+The dataset includes risky, well-designed, and emergency changes to test both issue detection and false-positive control. See [`docs/test-scenarios.md`](docs/test-scenarios.md).
 
 ## Design principles
 
-- **Offline-first core:** Future PowerShell checks must work with local JSON snapshots without Azure.
-- **AI-assisted, evidence-grounded:** AI interprets change plans; deterministic tools establish technical facts.
-- **Read-only:** Collectors and analysis must not change production configuration.
-- **Least privilege:** Request only the permissions necessary for the evidence being collected.
-- **Explicit uncertainty:** A potential exposure is not a confirmed bypass; missing data is not a clean bill of health.
+- **Independent review:** Challenge unsupported assumptions and incomplete submissions.
+- **Evidence first:** Distinguish verified facts, potential risks, and unknown outcomes.
+- **Offline-first:** Future PowerShell analyzers should run without Azure dependencies.
+- **Read-only:** Technical analysis must not modify production configuration.
+- **Least privilege:** Collect only the evidence required for supported checks.
+- **Reproducibility:** Deterministic checks should produce consistent results from identical inputs.
 - **Human accountability:** Formal change approval remains with authorized people.
 
-## Future enterprise integration
+## Architecture and roadmap
 
-A future enterprise implementation may use Azure Logic Apps agent loops, Azure Automation, Microsoft Graph, Azure Blob Storage, Log Analytics, Teams, and ServiceNow. These are planned integrations, not dependencies of this foundation.
+Foreman separates review standards and AI instructions, planned deterministic technical validation, and optional enterprise orchestration.
 
-## Public and private boundaries
+See [`docs/architecture.md`](docs/architecture.md) and [`docs/roadmap.md`](docs/roadmap.md).
 
-The public project will contain generic rules, schemas, PowerShell analyzers, collectors, synthetic fixtures, and reusable integration contracts. Tenant snapshots, internal standards, ServiceNow configuration, and credentials belong in private enterprise deployments.
+| Version | Focus |
+|---|---|
+| v0.1.0 | Review framework and evaluation |
+| v0.2.0 | Offline PowerShell security analysis |
+| v0.3.0 | Read-only Microsoft Graph collection |
+| v0.4.0 | Extensible policy framework |
+| v0.5.0 | Optional AI agent integration |
+| v0.6.0 | Before-and-after impact analysis |
+| v0.7.0 | Reporting and integration contracts |
+| v0.8.0 | Security and quality hardening |
+| v0.9.0 | Release candidate validation |
+| v1.0.0 | Stable public framework |
 
-## Security and licensing
+Optional future enterprise integrations may include Azure Logic Apps Agent Loops, Azure Automation, Azure Blob Storage, Log Analytics, Microsoft Teams, and ServiceNow. Organization-specific policies, configuration, credentials, and operational evidence belong in private deployments.
 
-Do not publish secrets, internal change records, tenant configuration, or confidential findings. See [SECURITY.md](SECURITY.md).
+## Contributing
 
-**License pending:** No open-source license is granted until ownership and publication rights are confirmed and a LICENSE file is added. Do not describe this repository as licensed open source until then.
+Contributions to scenarios, policies, analyzers, tests, and documentation are welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-Note: The name Foreman-M365 is a working name and is not affiliated with the existing Foreman infrastructure management project.
+## Security
+
+Do not publish secrets, internal change records, tenant configuration, or confidential findings. See [`SECURITY.md`](SECURITY.md).
+
+Foreman-M365 is experimental and should not be the sole basis for consequential security decisions.
+
+## License
+
+Foreman-M365 is licensed under the **MIT License**.
+
+Copyright © 2026 Ari Frankel.
+
+See [`LICENCE`](LICENCE) for details.
