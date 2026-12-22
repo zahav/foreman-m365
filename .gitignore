@@ -50,3 +50,6 @@ __pycache__/
 # Temporary files
 *.tmp
 *.bak
+
+# GitHub local configuration
+.github/*

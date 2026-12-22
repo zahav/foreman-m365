@@ -30,6 +30,28 @@ Describe 'Evidence integrity' {
         $change = [pscustomobject]@{changeId = 'CHG001' }
         (Test-ForemanAssessment $assessment $change).Errors | Should -Contain 'DuplicateFindingIds'
     }
+    It 'rejects case-different change IDs' {
+        $assessment = [pscustomobject]@{changeId = 'chg001'; evidenceStatus = 'DocumentationOnly'; findings = @() }
+        $change = [pscustomobject]@{changeId = 'CHG001' }
+        (Test-ForemanAssessment $assessment $change).Errors | Should -Contain 'ChangeIdMismatch'
+    }
+    It 'rejects findings without evidence references' {
+        $assessment = [pscustomobject]@{changeId = 'CHG001'; evidenceStatus = 'DocumentationOnly'; findings = @([pscustomobject]@{id = 'X'; sourceType = 'AIReview'; confidence = 'Potential'; evidenceRefs = @() }) }
+        $change = [pscustomobject]@{changeId = 'CHG001' }
+        (Test-ForemanAssessment $assessment $change).Errors | Should -Contain 'NoEvidenceReference:X'
+    }
+    It 'rejects verified AI findings' {
+        $assessment = [pscustomobject]@{changeId = 'CHG001'; evidenceStatus = 'DocumentationOnly'; findings = @([pscustomobject]@{id = 'X'; sourceType = 'AIReview'; confidence = 'Verified'; evidenceRefs = @('change.description') }) }
+        $change = [pscustomobject]@{changeId = 'CHG001' }
+        (Test-ForemanAssessment $assessment $change).Errors | Should -Contain 'ReviewVerifiedClaim:X'
+    }
+    It 'rejects unsupported live and snapshot evidence statuses' {
+        $change = [pscustomobject]@{changeId = 'CHG001' }
+        foreach ($status in @('LiveValidated', 'SnapshotValidated')) {
+            $assessment = [pscustomobject]@{changeId = 'CHG001'; evidenceStatus = $status; findings = @() }
+            (Test-ForemanAssessment $assessment $change).Errors | Should -Contain 'UnsupportedEvidenceStatus'
+        }
+    }
 }
 Describe 'Assessment input validation' {
 
