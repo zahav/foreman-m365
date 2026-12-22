@@ -115,14 +115,18 @@ function Invoke-ForemanValidatorProcess {
 }
 
 function Test-ForemanChangeSchema {
-    param([Parameter(Mandatory)][string]$Json)
+    param(
+        [Parameter(Mandatory)][string]$Json,
+        [ValidateSet('change-request', 'change-assessment')][string]$SchemaName = 'change-request',
+        [int]$TimeoutMilliseconds = 30000
+    )
 
     $apiRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
     $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $apiRoot '..'))
     if (Test-Path -LiteralPath (Join-Path $apiRoot 'schemas/change-request.schema.json') -PathType Leaf) {
         $projectRoot = $apiRoot
     }
-    $schema = Join-Path $projectRoot 'schemas/change-request.schema.json'
+    $schema = Join-Path $projectRoot "schemas/$SchemaName.schema.json"
     $validator = Join-Path $projectRoot 'src/Evaluation/validate_schema.py'
     $python = Get-Command python3 -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $python) {
@@ -148,7 +152,223 @@ function Test-ForemanChangeSchema {
     $start.Environment['PYTHONIOENCODING'] = 'utf-8'
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $start
-    return Invoke-ForemanValidatorProcess -Process $process -Json $Json
+    return Invoke-ForemanValidatorProcess -Process $process -Json $Json -TimeoutMilliseconds $TimeoutMilliseconds
+}
+
+function Get-ForemanReviewRoot {
+    $apiRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+    if (Test-Path -LiteralPath (Join-Path $apiRoot 'Invoke-Foreman.ps1') -PathType Leaf) {
+        return $apiRoot
+    }
+    return [System.IO.Path]::GetFullPath((Join-Path $apiRoot '..'))
+}
+
+function New-ForemanReviewDirectory {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Internal request isolation must not be optional.')]
+    param()
+
+    return [System.IO.Directory]::CreateTempSubdirectory('foreman-review-').FullName
+}
+
+function Remove-ForemanReviewDirectory {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Internal request cleanup must not be optional.')]
+    param([Parameter(Mandatory)][string]$Path)
+
+    [System.IO.Directory]::Delete($Path, $true)
+}
+
+function Invoke-ForemanReviewProcess {
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)][string]$ChangeFile,
+        [Parameter(Mandatory)][int]$ProviderTimeoutSeconds,
+        [Parameter(Mandatory)][int]$TimeoutMilliseconds
+    )
+
+    $pwsh = Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $root = Get-ForemanReviewRoot
+    $workflow = Join-Path $root 'Invoke-Foreman.ps1'
+    $wrapper = Join-Path $PSScriptRoot '../../ReviewSubmission/Invoke-ReviewWorkflow.ps1'
+    if (-not (Test-Path -LiteralPath $workflow -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $wrapper -PathType Leaf)) {
+        throw 'Review workflow dependencies are unavailable.'
+    }
+
+    $start = [System.Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $pwsh.Source
+    foreach ($argument in @(
+        '-NoLogo', '-NoProfile', '-NonInteractive', '-File', $wrapper,
+        '-WorkflowPath', $workflow, '-ChangeFile', $ChangeFile,
+        '-OutputDirectory', $Directory, '-TimeoutSeconds', [string]$ProviderTimeoutSeconds
+    )) {
+        $start.ArgumentList.Add($argument)
+    }
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.Environment['TMPDIR'] = $Directory
+    $start.Environment['TMP'] = $Directory
+    $start.Environment['TEMP'] = $Directory
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $start
+    $started = $false
+    try {
+        $started = $process.Start()
+        if (-not $started) {
+            throw 'Review workflow could not be started.'
+        }
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit($TimeoutMilliseconds)) {
+            throw [System.TimeoutException]::new('Review workflow timed out.')
+        }
+        foreach ($task in @($output, $errors)) {
+            $remaining = [Math]::Max(0, $TimeoutMilliseconds - $clock.ElapsedMilliseconds)
+            if (-not $task.Wait([int]$remaining)) {
+                throw [System.TimeoutException]::new('Review workflow timed out.')
+            }
+        }
+        if ($process.ExitCode -ne 0) {
+            throw 'Review workflow failed.'
+        }
+        return ConvertFrom-Json -InputObject $output.Result -ErrorAction Stop
+    }
+    finally {
+        try {
+            if ($started -and -not $process.HasExited) {
+                try {
+                    $process.Kill($true)
+                }
+                catch [System.InvalidOperationException] {
+                    if (-not $process.HasExited) {
+                        throw
+                    }
+                }
+                if (-not $process.WaitForExit(5000)) {
+                    throw 'Review workflow could not be stopped.'
+                }
+            }
+        }
+        finally {
+            $process.Dispose()
+        }
+    }
+}
+
+function Invoke-ForemanApiReview {
+    param(
+        [Parameter(Mandatory)][string]$Json,
+        [Parameter(Mandatory)][string]$ChangeId,
+        [Parameter(Mandatory)][int]$ProviderTimeoutSeconds,
+        [Parameter(Mandatory)][int]$TimeoutMilliseconds,
+        [Parameter(Mandatory)][guid]$CorrelationId
+    )
+
+    $directory = $null
+    $workflowFailed = $false
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $directory = New-ForemanReviewDirectory
+        $changeFile = Join-Path $directory 'change.json'
+        $stream = [System.IO.File]::Open($changeFile, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+            $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($Json)
+            $stream.Write($bytes, 0, $bytes.Length)
+        }
+        finally {
+            $stream.Dispose()
+        }
+
+        $remaining = $TimeoutMilliseconds - $clock.ElapsedMilliseconds
+        if ($remaining -le 0) {
+            throw [System.TimeoutException]::new('Review workflow timed out.')
+        }
+        $summary = Invoke-ForemanReviewProcess -Directory $directory -ChangeFile $changeFile `
+            -ProviderTimeoutSeconds $ProviderTimeoutSeconds -TimeoutMilliseconds ([int]$remaining)
+        $assessmentFile = Join-Path $directory "$ChangeId-assessment.json"
+        $reportFile = Join-Path $directory "$ChangeId-review.md"
+        if ($null -eq $summary -or $summary.workflowStatus -cne 'Completed' -or
+            -not (Test-Path -LiteralPath $assessmentFile -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $reportFile -PathType Leaf)) {
+            throw 'Review workflow did not produce the required artifacts.'
+        }
+        if ((Get-Item -LiteralPath $assessmentFile).Length -gt 10485760 -or
+            (Get-Item -LiteralPath $reportFile).Length -eq 0) {
+            throw 'Review workflow produced an invalid artifact.'
+        }
+        try {
+            $assessmentJson = [System.IO.File]::ReadAllText($assessmentFile, [System.Text.UTF8Encoding]::new($false, $true))
+            $assessmentDocument = [System.Text.Json.JsonDocument]::Parse($assessmentJson)
+            $assessmentDocument.Dispose()
+        }
+        catch [System.Text.DecoderFallbackException] {
+            throw [System.IO.InvalidDataException]::new('Review assessment is not valid UTF-8.')
+        }
+        catch [System.Text.Json.JsonException] {
+            throw [System.IO.InvalidDataException]::new('Review assessment is not valid JSON.')
+        }
+        $remaining = $TimeoutMilliseconds - $clock.ElapsedMilliseconds
+        if ($remaining -le 0) {
+            throw [System.TimeoutException]::new('Review workflow timed out.')
+        }
+        try {
+            $valid = Test-ForemanChangeSchema -Json $assessmentJson -SchemaName 'change-assessment' `
+                -TimeoutMilliseconds ([int][Math]::Min(30000, $remaining))
+        }
+        catch {
+            if ($clock.ElapsedMilliseconds -ge $TimeoutMilliseconds) {
+                throw [System.TimeoutException]::new('Review workflow timed out.')
+            }
+            throw
+        }
+        if (-not $valid) {
+            throw [System.IO.InvalidDataException]::new('Review assessment failed schema validation.')
+        }
+        $assessment = ConvertFrom-Json -InputObject $assessmentJson -ErrorAction Stop
+        $change = ConvertFrom-Json -InputObject $Json -ErrorAction Stop
+        if ($assessment.changeId -cne $ChangeId -or $summary.changeId -cne $ChangeId -or
+            $summary.assessmentId -cne $assessment.assessmentId -or
+            $summary.recommendation -cne $assessment.recommendation -or
+            $summary.evidenceStatus -cne $assessment.evidenceStatus) {
+            throw [System.IO.InvalidDataException]::new('Review assessment does not match the workflow result.')
+        }
+        . (Join-Path (Get-ForemanReviewRoot) 'src/Evaluation/Test-ForemanAssessment.ps1')
+        $integrity = Test-ForemanAssessment -Assessment $assessment -Change $change
+        if (-not $integrity.Valid) {
+            throw [System.IO.InvalidDataException]::new('Review assessment failed evidence-integrity validation.')
+        }
+        $normalizedAssessment = ConvertTo-Json -InputObject $assessment -Depth 100 -Compress
+        foreach ($sensitive in @($directory, (Get-ForemanReviewRoot), $env:AZURE_OPENAI_API_KEY, $env:AZURE_OPENAI_AUTH_TOKEN)) {
+            $encoded = if ([string]::IsNullOrWhiteSpace($sensitive)) { '' } else {
+                (ConvertTo-Json -InputObject $sensitive -Compress).Trim('"')
+            }
+            if ($encoded -and $normalizedAssessment.IndexOf($encoded, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw 'Review assessment contains sensitive runtime information.'
+            }
+        }
+        if ($clock.ElapsedMilliseconds -ge $TimeoutMilliseconds) {
+            throw [System.TimeoutException]::new('Review workflow timed out.')
+        }
+        return $assessment
+    }
+    catch {
+        $workflowFailed = $true
+        throw
+    }
+    finally {
+        if ($directory) {
+            try {
+                Remove-ForemanReviewDirectory -Path $directory
+            }
+            catch {
+                Write-Warning -Message "Review temporary cleanup failed. Correlation ID: $CorrelationId" -WarningAction Continue
+                if (-not $workflowFailed) {
+                    throw [System.InvalidOperationException]::new('Review temporary cleanup failed.')
+                }
+            }
+        }
+    }
 }
 
 function Get-ForemanApiResult {
@@ -170,6 +390,7 @@ function Invoke-ForemanSubmission {
     param([Parameter(Mandatory)]$Request)
 
     $correlationId = [guid]::NewGuid().ToString()
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         if ($Request.Method -ine 'POST') {
             return Get-ForemanApiResult 405 'method_not_allowed' 'Only POST is supported.' $correlationId
@@ -181,6 +402,19 @@ function Invoke-ForemanSubmission {
         }
         if (@($identity.Roles) -cnotcontains 'Foreman.Review.Submit') {
             return Get-ForemanApiResult 403 'forbidden' 'The required application role is missing.' $correlationId
+        }
+
+        $timeoutSeconds = 200
+        if (-not [string]::IsNullOrWhiteSpace($env:FOREMAN_API_TIMEOUT_SECONDS) -and
+            (-not [int]::TryParse($env:FOREMAN_API_TIMEOUT_SECONDS, [ref]$timeoutSeconds) -or
+                $timeoutSeconds -lt 1 -or $timeoutSeconds -gt 200)) {
+            throw 'Invalid API timeout configuration.'
+        }
+        $providerTimeout = 120
+        if (-not [string]::IsNullOrWhiteSpace($env:FOREMAN_API_PROVIDER_TIMEOUT_SECONDS) -and
+            (-not [int]::TryParse($env:FOREMAN_API_PROVIDER_TIMEOUT_SECONDS, [ref]$providerTimeout) -or
+                $providerTimeout -lt 1 -or $providerTimeout -gt 200)) {
+            throw 'Invalid provider timeout configuration.'
         }
 
         $mediaType = $null
@@ -254,7 +488,20 @@ function Invoke-ForemanSubmission {
             return Get-ForemanApiResult 400 'invalid_json' 'The request body must be valid JSON.' $correlationId
         }
         try {
-            if (-not (Test-ForemanChangeSchema -Json $json)) {
+            $remaining = ($timeoutSeconds * 1000) - $clock.ElapsedMilliseconds
+            if ($remaining -le 0) {
+                throw [System.TimeoutException]::new('Review workflow timed out.')
+            }
+            try {
+                $valid = Test-ForemanChangeSchema -Json $json -TimeoutMilliseconds ([int][Math]::Min(30000, $remaining))
+            }
+            catch {
+                if ($clock.ElapsedMilliseconds -ge ($timeoutSeconds * 1000)) {
+                    throw [System.TimeoutException]::new('Review workflow timed out.')
+                }
+                throw
+            }
+            if (-not $valid) {
                 return Get-ForemanApiResult 400 'invalid_change' 'The request does not match the change-request schema.' $correlationId
             }
             $changeId = $document.RootElement.GetProperty('changeId').GetString()
@@ -267,17 +514,34 @@ function Invoke-ForemanSubmission {
             $document.Dispose()
         }
 
-        return [pscustomobject]@{
-            StatusCode = 200
-            Body = ([ordered]@{
-                changeId = $changeId
-                status = 'validated'
-                assessmentGenerated = $false
-                reviewQueued = $false
-                message = 'No assessment has been generated or queued.'
-                correlationId = $correlationId
-            } | ConvertTo-Json -Compress)
+        $remaining = ($timeoutSeconds * 1000) - $clock.ElapsedMilliseconds
+        if ($remaining -le 0) {
+            throw [System.TimeoutException]::new('Review workflow timed out.')
         }
+        $providerTimeout = [Math]::Max(1, [Math]::Min($providerTimeout, [Math]::Floor($remaining / 1000)))
+        $assessment = Invoke-ForemanApiReview -Json $json -ChangeId $changeId `
+            -ProviderTimeoutSeconds ([int]$providerTimeout) -TimeoutMilliseconds ([int]$remaining) `
+            -CorrelationId $correlationId
+
+        $body = [ordered]@{
+            changeId = $changeId
+            assessmentId = $assessment.assessmentId
+            recommendation = $assessment.recommendation
+            evidenceStatus = $assessment.evidenceStatus
+            assessment = $assessment
+            workflowStatus = 'Completed'
+            correlationId = $correlationId
+        } | ConvertTo-Json -Depth 100 -Compress
+        if ($clock.ElapsedMilliseconds -ge ($timeoutSeconds * 1000)) {
+            throw [System.TimeoutException]::new('Review workflow timed out.')
+        }
+        return [pscustomobject]@{ StatusCode = 200; Body = $body }
+    }
+    catch [System.TimeoutException] {
+        return Get-ForemanApiResult 504 'review_timeout' 'The review did not complete in time.' $correlationId
+    }
+    catch [System.IO.InvalidDataException] {
+        return Get-ForemanApiResult 502 'invalid_assessment' 'The review returned an invalid assessment.' $correlationId
     }
     catch {
         Write-Warning "Review submission failed. Correlation ID: $correlationId"

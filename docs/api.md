@@ -1,6 +1,6 @@
 # HTTP API
 
-The Azure Functions v4 PowerShell project provides a health endpoint and a review submission boundary. The submission endpoint validates a change but does not store it, queue it, invoke the review workflow, or generate an assessment. It is not production-ready until the deployed authentication boundary and packaging have been verified.
+The Azure Functions v4 PowerShell project provides a health endpoint and a synchronous review endpoint. After authentication and validation, the endpoint invokes the existing review workflow, validates its assessment, and generates a Markdown report before returning the assessment. Nothing is queued or durably stored. This integration is not production-ready until deployment, authentication, and provider access have been verified.
 
 ## Review submission
 
@@ -30,20 +30,27 @@ Authorization: Bearer <access-token>
 }
 ```
 
-After authentication, authorization, and validation, the function returns HTTP 200:
+After authentication, authorization, validation, and successful review and report generation, the function returns HTTP 200. This abbreviated example omits the assessment's required review dimensions and other fields; the actual `assessment` conforms to [`change-assessment.schema.json`](../schemas/change-assessment.schema.json):
 
 ```json
 {
   "changeId": "CHG001",
-  "status": "validated",
-  "assessmentGenerated": false,
-  "reviewQueued": false,
-  "message": "No assessment has been generated or queued.",
+  "assessmentId": "assessment-synthetic-001",
+  "recommendation": "ManualReviewRequired",
+  "evidenceStatus": "DocumentationOnly",
+  "assessment": { "...": "validated assessment fields" },
+  "workflowStatus": "Completed",
   "correlationId": "82f97112-f195-42ef-9e48-223165c8011d"
 }
 ```
 
-This acknowledgement is not a durable submission or a promise of later processing. Resubmit when a future workflow supports processing.
+The Markdown report is generated and checked but is not returned or retained. The assessment is advisory, may contain submitted information, and is not an approval. Clients must protect the response. No future processing is implied.
+
+The function writes the submitted change into a unique request-scoped directory created with .NET `CreateTempSubdirectory`, invokes `Invoke-Foreman.ps1` in a separate PowerShell process, and redirects the child process's temporary directory there. It verifies the assessment and nonempty report, rechecks the assessment schema, identity, and existing evidence-integrity rules, and attempts to remove only that directory before responding. If cleanup alone fails, the response is HTTP 500. If review and cleanup both fail, the original review error remains the response; a separate warning records the cleanup failure with the correlation ID but without paths or exception details.
+
+Temporary data can remain if the host terminates abruptly or cleanup fails. Monitor cleanup warnings and arrange safe operational cleanup of abandoned directories. On Unix, .NET creates the directory with owner-only permissions; on Windows, it inherits the temp root's ACL, which must restrict access to the Function App identity. The Azure Functions temp root must be private, trusted, and writable by that identity; random names alone are not access control. Prevent untrusted local users from modifying the temp root or application files. The deployed filesystem permissions and isolation have not been verified by offline tests.
+
+`FOREMAN_API_TIMEOUT_SECONDS` bounds synchronous request processing to 1-200 seconds (default 200). `FOREMAN_API_PROVIDER_TIMEOUT_SECONDS` sets the existing provider timeout to 1-200 seconds (default 120), capped by the remaining request time. The workflow process is terminated on the outer deadline. Cleanup and process termination can take additional time and cannot be guaranteed after host termination. Azure's HTTP front end may time out around 230 seconds; proxies can impose shorter limits. Set limits appropriate to the deployment and do not assume a timed-out client means processing completed. There is no queue or asynchronous continuation.
 
 ## Authentication and authorization
 
@@ -81,31 +88,41 @@ Function-generated errors use this JSON shape, with a new server-generated corre
 | 405 | `method_not_allowed` | Method is not POST |
 | 413 | `request_too_large` | Request exceeds the configured limit |
 | 415 | `unsupported_media_type` | Content type is not JSON with UTF-8 encoding |
-| 500 | `internal_error` | Configuration, validator, or unexpected internal failure |
+| 500 | `internal_error` | Configuration, workflow, provider, validator, cleanup, or unexpected internal failure |
+| 502 | `invalid_assessment` | Assessment artifact independently identified as invalid or inconsistent |
+| 504 | `review_timeout` | The function's overall synchronous deadline was reached |
 
-Error responses do not include validator diagnostics, submitted payloads, tokens, or internal paths. Easy Auth, the Functions host, or an upstream proxy may reject requests before the function and return their own status and body.
+The existing workflow flattens provider failures, so throttling, provider timeouts, refusals, malformed responses, and provider unavailability cannot always be reliably distinguished; such failures return generic 500 rather than guessing from error text. A 504 is returned only for the function's own identifiable deadline. Error responses do not include validator diagnostics, submitted payloads, tokens, or internal paths. Easy Auth, the Functions host, or an upstream proxy may reject requests before the function and return their own status and body.
 
 ## Packaging and local tests
 
-The submission validator requires Python 3 and the `jsonschema` package in the deployed runtime, in addition to PowerShell 7 and Functions runtime v4. Choose a hosting environment that supplies them. The Function App deployment root must include `schemas/change-request.schema.json` and `src/Evaluation/validate_schema.py` alongside `host.json`, the function directories, and `Modules`. Publishing only the repository's `api` directory without these files will fail closed with HTTP 500.
+The API requires Functions runtime v4, a PowerShell runtime based on .NET 7 or later (for example PowerShell 7.4), an executable `pwsh` on PATH, Python 3, and the `jsonschema` package. Choose a supported hosting environment that supplies them. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and either `AZURE_OPENAI_AUTH_TOKEN` or `AZURE_OPENAI_API_KEY`; `AZURE_OPENAI_API_VERSION` is optional. Manage credentials securely outside source control. The existing runner restricts the endpoint to approved Azure OpenAI hostnames.
+
+The Function App deployment root must include `Invoke-Foreman.ps1`, `src/Review`, `src/Reporting`, `src/Evaluation`, `schemas`, `agent/instructions.md`, and `policies/change-review.md` alongside `host.json`, the function directories, and `Modules`. Publishing only the repository's `api` directory will fail closed with HTTP 500.
 
 For example, from the repository root, stage only the required tracked files in a new temporary directory before publishing:
 
 ```powershell
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("foreman-api-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $stage, "$stage/schemas", "$stage/src/Evaluation" | Out-Null
+New-Item -ItemType Directory -Path $stage, "$stage/src/Review", "$stage/src/Reporting", `
+    "$stage/src/Evaluation", "$stage/schemas", "$stage/agent", "$stage/policies" | Out-Null
 Copy-Item ./api/Health, ./api/ReviewSubmission, ./api/Modules -Destination $stage -Recurse
 Copy-Item ./api/host.json, ./api/profile.ps1, ./api/requirements.psd1 -Destination $stage
-Copy-Item ./schemas/change-request.schema.json -Destination "$stage/schemas"
-Copy-Item ./src/Evaluation/validate_schema.py -Destination "$stage/src/Evaluation"
+Copy-Item ./Invoke-Foreman.ps1 -Destination $stage
+Copy-Item ./src/Review/Invoke-ForemanReview.ps1 -Destination "$stage/src/Review"
+Copy-Item ./src/Reporting/ConvertTo-ForemanReport.ps1 -Destination "$stage/src/Reporting"
+Copy-Item ./src/Evaluation/Test-ForemanAssessment.ps1, ./src/Evaluation/validate_schema.py -Destination "$stage/src/Evaluation"
+Copy-Item ./schemas/change-request.schema.json, ./schemas/change-assessment.schema.json -Destination "$stage/schemas"
+Copy-Item ./agent/instructions.md -Destination "$stage/agent"
+Copy-Item ./policies/change-review.md -Destination "$stage/policies"
 ```
 
 Publish from the staged Function App root using the supported deployment mechanism for the chosen hosting plan. Provision Python and `jsonschema` in that runtime separately; staging does not install them. Do not include local settings, credentials, or synthetic test credentials in deployment artifacts.
 
-For local host verification, install Azure Functions Core Tools v4, copy `api/local.settings.example.json` to the ignored `api/local.settings.json`, and run `func start` from `api`. The health route is `GET /api/health`. The PowerShell worker exposes the request's `RawBody` separately from the automatically deserialized `Body`; the function validates the raw representation. Easy Auth is not present locally: valid and malformed submissions fail closed with 401 before application body validation, including requests with forged identity headers. Never set the Easy Auth trust or platform variables to simulate authentication on a running host.
+For local host verification, install Azure Functions Core Tools v4 and a compatible .NET runtime, copy `api/local.settings.example.json` to the ignored `api/local.settings.json`, select the PowerShell 7.4 worker with `FUNCTIONS_WORKER_RUNTIME_VERSION` set to `7.4`, and run `func start` from `api`. The example's generic `~7` selection may select an older worker that does not meet the API's .NET requirement. The health route is `GET /api/health`. The PowerShell worker exposes the request's `RawBody` separately from the automatically deserialized `Body`; the function validates the raw representation. Easy Auth is not present locally: valid and malformed submissions fail closed with 401 before application body validation, including requests with forged identity headers. Never set the Easy Auth trust or platform variables to simulate authentication on a running host.
 
 Run offline tests with `Invoke-Pester ./tests -Output Detailed`. Pester mocks the authentication boundary for request handling and uses synthetic principals for isolated parsing tests. These tests do **not** validate token cryptography, actual Easy Auth configuration, header stripping, Azure deployment, or live Entra role assignment.
 
-## Future integration
+## Limitations
 
-A later workflow may connect validated submissions to assessment generation and reporting. That requires an explicit durable handoff and additional security and operational design; none exists in this endpoint today. Foreman remains advisory, and human reviewers retain approval responsibility.
+The Functions PowerShell worker may not provide bodies for some requests without `Content-Length`, such as chunked requests; verify the deployed ingress and use a supported request framing. The API does not independently verify tenant configuration, persist results, or implement an asynchronous workflow. Deployed Easy Auth and live Azure OpenAI integration have not been verified by the offline tests. Foreman remains advisory, and human reviewers retain approval responsibility.
