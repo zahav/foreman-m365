@@ -48,6 +48,7 @@ BeforeAll {
         return [pscustomobject]@{
             choices = @(
                 [pscustomobject]@{
+                    finish_reason = 'stop'
                     message = [pscustomobject]@{
                         content = ($Assessment | ConvertTo-Json -Depth 20 -Compress)
                     }
@@ -81,6 +82,7 @@ Describe 'Invoke-ForemanReview' {
             return [pscustomobject]@{
                 choices = @(
                     [pscustomobject]@{
+                        finish_reason = 'stop'
                         message = [pscustomobject]@{
                             content = ($assessment | ConvertTo-Json -Depth 20 -Compress)
                         }
@@ -149,6 +151,7 @@ Describe 'Invoke-ForemanReview' {
             return [pscustomobject]@{
                 choices = @(
                     [pscustomobject]@{
+                        finish_reason = 'stop'
                         message = [pscustomobject]@{content = '{not-json'}
                     }
                 )
@@ -158,6 +161,126 @@ Describe 'Invoke-ForemanReview' {
         $outputFile = Join-Path $TestDrive 'malformed.json'
         { & $runner -ChangeFile $changeFile -OutputFile $outputFile } |
             Should -Throw '*malformed JSON*'
+    }
+
+    It 'rejects a response truncated by the token limit' {
+        Mock Invoke-RestMethod {
+            return [pscustomobject]@{
+                choices = @([pscustomobject]@{
+                    finish_reason = 'length'
+                    message = [pscustomobject]@{content = '{"not":"parsed"}'}
+                })
+            }
+        }
+        { & $runner -ChangeFile $changeFile -OutputFile (Join-Path $TestDrive 'finish-length.json') } |
+            Should -Throw '*token limit*'
+    }
+
+    It 'rejects a response stopped by content filtering' {
+        Mock Invoke-RestMethod {
+            return [pscustomobject]@{
+                choices = @([pscustomobject]@{
+                    finish_reason = 'content_filter'
+                    message = [pscustomobject]@{content = '{"not":"parsed"}'}
+                })
+            }
+        }
+        { & $runner -ChangeFile $changeFile -OutputFile (Join-Path $TestDrive 'finish-filter.json') } |
+            Should -Throw '*content filtering*'
+    }
+
+    It 'rejects unexpected, missing, and null finish reasons' {
+        foreach ($finishReason in @('unexpected', $null, '')) {
+            if ($finishReason -eq 'unexpected') {
+                Mock Invoke-RestMethod {
+                    return [pscustomobject]@{
+                        choices = @([pscustomobject]@{
+                            finish_reason = 'unexpected'
+                            message = [pscustomobject]@{content = '{"not":"parsed"}'}
+                        })
+                    }
+                }
+                $pattern = '*unexpected finish_reason*'
+            }
+            elseif ($null -eq $finishReason) {
+                Mock Invoke-RestMethod {
+                    return [pscustomobject]@{
+                        choices = @([pscustomobject]@{
+                            finish_reason = $null
+                            message = [pscustomobject]@{content = '{"not":"parsed"}'}
+                        })
+                    }
+                }
+                $pattern = '*missing finish_reason*'
+            }
+            else {
+                Mock Invoke-RestMethod {
+                    return [pscustomobject]@{
+                        choices = @([pscustomobject]@{
+                            finish_reason = ''
+                            message = [pscustomobject]@{content = '{"not":"parsed"}'}
+                        })
+                    }
+                }
+                $pattern = '*missing finish_reason*'
+            }
+
+            { & $runner -ChangeFile $changeFile -OutputFile (Join-Path $TestDrive "finish-$([guid]::NewGuid()).json") } |
+                Should -Throw $pattern
+        }
+    }
+
+    It 'rejects an explicit model refusal before parsing' {
+        Mock Invoke-RestMethod {
+            return [pscustomobject]@{
+                choices = @(
+                    [pscustomobject]@{
+                        finish_reason = 'stop'
+                        message = [pscustomobject]@{
+                            refusal = 'synthetic refusal detail'
+                            content = '{"not":"parsed"}'
+                        }
+                    }
+                )
+            }
+        }
+
+        $outputFile = Join-Path $TestDrive 'refusal.json'
+        { & $runner -ChangeFile $changeFile -OutputFile $outputFile } |
+            Should -Throw '*refused*'
+        Test-Path -LiteralPath $outputFile | Should -BeFalse
+    }
+
+    It 'accepts a normal response with an empty refusal property' {
+        Mock Invoke-RestMethod {
+            return [pscustomobject]@{
+                choices = @([pscustomobject]@{
+                    finish_reason = 'stop'
+                    message = [pscustomobject]@{
+                        refusal = ''
+                        content = (New-ForemanAssessment | ConvertTo-Json -Depth 20 -Compress)
+                    }
+                })
+            }
+        }
+        $result = & $runner -ChangeFile $changeFile -OutputFile (Join-Path $TestDrive 'empty-refusal.json')
+        $result.changeId | Should -Be 'CHG001'
+    }
+
+    It 'accepts a normal response with a null refusal property' {
+        Mock Invoke-RestMethod {
+            return [pscustomobject]@{
+                choices = @([pscustomobject]@{
+                    finish_reason = 'stop'
+                    message = [pscustomobject]@{
+                        refusal = $null
+                        content = (New-ForemanAssessment | ConvertTo-Json -Depth 20 -Compress)
+                    }
+                })
+            }
+        }
+        $result = & $runner -ChangeFile $changeFile -OutputFile (Join-Path $TestDrive 'null-refusal.json')
+        $result.changeId | Should -Be 'CHG001'
     }
 
     It 'rejects schema-invalid assessments' {
@@ -253,7 +376,10 @@ Describe 'Invoke-ForemanReview' {
     It 'reports missing AI message content' {
         Mock Invoke-RestMethod {
             return [pscustomobject]@{
-                choices = @([pscustomobject]@{message = [pscustomobject]@{}})
+                choices = @([pscustomobject]@{
+                    finish_reason = 'stop'
+                    message = [pscustomobject]@{}
+                })
             }
         }
 
@@ -324,6 +450,40 @@ Describe 'Invoke-ForemanReview' {
         $outputFile = Join-Path $TestDrive 'missing-endpoint.json'
         { & $runner -ChangeFile $changeFile -OutputFile $outputFile } |
             Should -Throw '*AZURE_OPENAI_ENDPOINT*'
+    }
+
+    It 'validates the Azure OpenAI endpoint before sending a request' {
+        foreach ($endpoint in @(
+                'http://synthetic.openai.azure.com',
+                'not-a-uri',
+                'https://user:password@synthetic.openai.azure.com',
+                'https://synthetic.openai.azure.com?secret=value',
+                'https://synthetic.openai.azure.com/#fragment',
+                'https://synthetic.openai.azure.com/unexpected',
+                'https://localhost',
+                'https://127.0.0.1',
+                'https://synthetic.openai.azure.com.evil.example',
+                'https://synthetic.openai.azure.com:8443'
+            )) {
+            $env:AZURE_OPENAI_ENDPOINT = $endpoint
+            Mock Invoke-RestMethod { throw 'The request must not be sent.' }
+
+            $outputFile = Join-Path $TestDrive ("endpoint-$([guid]::NewGuid()).json")
+            { & $runner -ChangeFile $changeFile -OutputFile $outputFile } |
+                Should -Throw '*endpoint*'
+            Should -Invoke Invoke-RestMethod -Times 0 -Scope It
+        }
+    }
+
+    It 'accepts a valid Azure OpenAI resource endpoint' {
+        $env:AZURE_OPENAI_ENDPOINT = 'https://synthetic-resource.openai.azure.com/'
+        Mock Invoke-RestMethod {
+            return Save-ForemanMockAssessment -Assessment (New-ForemanAssessment)
+        }
+
+        $outputFile = Join-Path $TestDrive 'valid-endpoint.json'
+        $result = & $runner -ChangeFile $changeFile -OutputFile $outputFile
+        $result.changeId | Should -Be 'CHG001'
     }
 
     It 'rejects findings without evidence references' {

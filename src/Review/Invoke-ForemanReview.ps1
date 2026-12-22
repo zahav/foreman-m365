@@ -166,6 +166,42 @@ function Get-ForemanAssessmentSchema {
     }
 }
 
+function Get-ForemanValidatedEndpoint {
+    param([Parameter(Mandatory)][string]$Endpoint)
+
+    $endpointUri = $null
+    if (-not [System.Uri]::TryCreate($Endpoint.Trim(), [System.UriKind]::Absolute, [ref]$endpointUri)) {
+        throw 'Azure OpenAI endpoint must be a valid absolute HTTPS URI.'
+    }
+    if ($endpointUri.Scheme -cne 'https') {
+        throw 'Azure OpenAI endpoint must use HTTPS.'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($endpointUri.UserInfo)) {
+        throw 'Azure OpenAI endpoint must not contain embedded credentials.'
+    }
+    if (-not [string]::IsNullOrEmpty($endpointUri.Query) -or
+        -not [string]::IsNullOrEmpty($endpointUri.Fragment)) {
+        throw 'Azure OpenAI endpoint must not contain a query string or fragment.'
+    }
+    if ($endpointUri.AbsolutePath -ne '/' -or -not $endpointUri.IsDefaultPort) {
+        throw 'Azure OpenAI endpoint must not contain a path or non-default port.'
+    }
+
+    $hostname = $endpointUri.Host
+    $ipAddress = $null
+    if ([System.Net.IPAddress]::TryParse($hostname, [ref]$ipAddress) -or
+        $hostname -eq 'localhost' -or
+        $hostname.EndsWith('.localhost', [System.StringComparison]::OrdinalIgnoreCase) -or
+        $hostname.EndsWith('.local', [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Azure OpenAI endpoint must use a public Azure OpenAI resource hostname.'
+    }
+    if ($hostname -cnotmatch '^[a-z0-9][a-z0-9-]*\.openai\.azure\.com$') {
+        throw 'Azure OpenAI endpoint hostname must match the approved *.openai.azure.com pattern.'
+    }
+
+    return $endpointUri.GetLeftPart([System.UriPartial]::Authority)
+}
+
 function Get-ForemanSafeChangeId {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$ChangeId)
 
@@ -284,6 +320,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($AuthToken) -and [string]::IsNullOrWhiteSpace($ApiKey)) {
         throw 'Missing authentication: set AZURE_OPENAI_AUTH_TOKEN or AZURE_OPENAI_API_KEY.'
     }
+    $Endpoint = Get-ForemanValidatedEndpoint -Endpoint $Endpoint
 
     $instructions = Get-Content -LiteralPath $instructionsFile -Raw
     $policy = Get-Content -LiteralPath $policyFile -Raw
@@ -398,8 +435,34 @@ $changeForPrompt
     }
 
     $firstChoice = $response.choices[0]
-    if ($null -eq $firstChoice -or
-        -not $firstChoice.PSObject.Properties['message'] -or
+    if ($null -eq $firstChoice) {
+        throw 'Azure OpenAI returned an empty response choice.'
+    }
+    if (-not $firstChoice.PSObject.Properties['finish_reason'] -or
+        [string]::IsNullOrWhiteSpace([string]$firstChoice.finish_reason)) {
+        throw 'Azure OpenAI response is missing finish_reason; no assessment was saved.'
+    }
+    switch ([string]$firstChoice.finish_reason) {
+        'stop' { }
+        'length' {
+            throw 'Azure OpenAI response was truncated by the token limit; no assessment was saved.'
+        }
+        'content_filter' {
+            throw 'Azure OpenAI response was stopped by content filtering; no assessment was saved.'
+        }
+        default {
+            throw 'Azure OpenAI response has an unexpected finish_reason; no assessment was saved.'
+        }
+    }
+
+    if ($firstChoice.PSObject.Properties['message'] -and
+        $null -ne $firstChoice.message -and
+        $firstChoice.message.PSObject.Properties['refusal'] -and
+        -not [string]::IsNullOrWhiteSpace([string]$firstChoice.message.refusal)) {
+        throw 'Azure OpenAI refused to provide an assessment; no assessment was saved.'
+    }
+    if (-not $firstChoice.PSObject.Properties['message'] -or
+        $null -eq $firstChoice.message -or
         -not $firstChoice.message.PSObject.Properties['content']) {
         throw 'Azure OpenAI returned a response with missing AI message content.'
     }
