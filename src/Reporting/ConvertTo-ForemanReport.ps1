@@ -92,9 +92,23 @@ function Get-ForemanJsonDocument {
     return $document
 }
 
+function ConvertTo-ForemanTerminalSafeText {
+    param(
+        [AllowEmptyString()][string]$Value,
+        [switch]$SingleLine
+    )
+
+    $clean = [regex]::Replace($Value, '[\x00-\x09\x0B\x0C\x0E-\x1F\x7F-\x9F]', '')
+    if ($SingleLine) {
+        $clean = [regex]::Replace($clean, '\r\n|\r|\n', ' ')
+    }
+    return $clean
+}
+
 function ConvertTo-ForemanMarkdownText {
     param(
-        [AllowNull()][AllowEmptyString()][string]$Value
+        [AllowNull()][AllowEmptyString()][string]$Value,
+        [switch]$SingleLine
     )
 
     if ($null -eq $Value) {
@@ -102,7 +116,7 @@ function ConvertTo-ForemanMarkdownText {
     }
 
     $escaped = [regex]::Replace(
-        $Value,
+        (ConvertTo-ForemanTerminalSafeText -Value $Value -SingleLine:$SingleLine),
         '&(?!#(?:\d+|x[0-9A-Fa-f]+);|[A-Za-z][A-Za-z0-9]+;)',
         '&amp;'
     )
@@ -148,7 +162,7 @@ function ConvertTo-ForemanMarkdownCode {
         return '````'
     }
 
-    $code = $Value.Replace('`', '&#96;').Replace('\', '&#92;')
+    $code = (ConvertTo-ForemanTerminalSafeText -Value $Value -SingleLine).Replace('`', '&#96;').Replace('\', '&#92;')
     return "``$code``"
 }
 
@@ -265,7 +279,7 @@ if (-not $integrity.Valid) {
 $lines = [System.Collections.Generic.List[string]]::new()
 [void]$lines.Add('# Foreman-M365 Change Assurance Report')
 Add-ForemanMarkdownLine -Lines $lines -Line ''
-Add-ForemanMarkdownLine -Lines $lines -Line "- **Change ID:** $(ConvertTo-ForemanMarkdownText ([string]$change.changeId))"
+Add-ForemanMarkdownLine -Lines $lines -Line "- **Change ID:** $(ConvertTo-ForemanMarkdownText ([string]$change.changeId) -SingleLine)"
 if ($change.PSObject.Properties['title'] -and -not [string]::IsNullOrWhiteSpace([string]$change.title)) {
     Add-ForemanMarkdownLine -Lines $lines -Line "- **Change title:** $(ConvertTo-ForemanMarkdownText ([string]$change.title))"
 }
@@ -315,7 +329,7 @@ if ($findingCount -eq 0) {
 }
 else {
     foreach ($finding in @($assessment.findings)) {
-        Add-ForemanMarkdownLine -Lines $lines -Line "### Finding $(ConvertTo-ForemanMarkdownText ([string]$finding.id))"
+        Add-ForemanMarkdownLine -Lines $lines -Line "### Finding $(ConvertTo-ForemanMarkdownText ([string]$finding.id) -SingleLine)"
         Add-ForemanMarkdownLine -Lines $lines -Line "- **Category:** $(ConvertTo-ForemanMarkdownText ([string]$finding.category))"
         Add-ForemanMarkdownLine -Lines $lines -Line "- **Severity:** $(ConvertTo-ForemanMarkdownText ([string]$finding.severity))"
         Add-ForemanMarkdownLine -Lines $lines -Line "- **Confidence:** $(ConvertTo-ForemanMarkdownText ([string]$finding.confidence))"
@@ -378,8 +392,8 @@ Add-ForemanMarkdownLine -Lines $lines -Line 'Foreman-M365 provides independent t
 Add-ForemanMarkdownLine -Lines $lines -Line ''
 
 Add-ForemanMarkdownLine -Lines $lines -Line '## Technical metadata'
-Add-ForemanMarkdownLine -Lines $lines -Line "- **Assessment ID:** $(ConvertTo-ForemanMarkdownText ([string]$assessment.assessmentId))"
-Add-ForemanMarkdownLine -Lines $lines -Line "- **Change ID:** $(ConvertTo-ForemanMarkdownText ([string]$assessment.changeId))"
+Add-ForemanMarkdownLine -Lines $lines -Line "- **Assessment ID:** $(ConvertTo-ForemanMarkdownText ([string]$assessment.assessmentId) -SingleLine)"
+Add-ForemanMarkdownLine -Lines $lines -Line "- **Change ID:** $(ConvertTo-ForemanMarkdownText ([string]$assessment.changeId) -SingleLine)"
 Add-ForemanMarkdownLine -Lines $lines -Line '- **Framework version:** Not specified in the input documents.'
 
 $report = $lines -join [Environment]::NewLine

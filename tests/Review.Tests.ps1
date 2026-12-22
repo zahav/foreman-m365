@@ -536,17 +536,29 @@ Describe 'Invoke-ForemanReview' {
             return Save-ForemanMockAssessment -Assessment (New-ForemanAssessment)
         }
 
-        $root = Resolve-Path (Join-Path $PSScriptRoot '..')
-        $defaultOutput = Join-Path $root 'local/actual-results/CHG001-actual.json'
-        Remove-Item -LiteralPath $defaultOutput -Force -ErrorAction SilentlyContinue
-        try {
-            $result = & $runner -ChangeFile $changeFile
-            $result.changeId | Should -Be 'CHG001'
-            Test-Path -LiteralPath $defaultOutput | Should -BeTrue
+        $isolatedRoot = Join-Path $TestDrive 'default-output-test'
+        foreach ($relativePath in @(
+                'src/Review/Invoke-ForemanReview.ps1',
+                'src/Evaluation/Test-ForemanAssessment.ps1',
+                'src/Evaluation/validate_schema.py',
+                'schemas/change-request.schema.json',
+                'schemas/change-assessment.schema.json',
+                'agent/instructions.md',
+                'policies/change-review.md'
+            )) {
+            $destination = Join-Path $isolatedRoot $relativePath
+            $directory = Split-Path -Parent $destination
+            if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+                New-Item -ItemType Directory -Path $directory -Force | Out-Null
+            }
+            Copy-Item -LiteralPath (Join-Path $root $relativePath) -Destination $destination
         }
-        finally {
-            Remove-Item -LiteralPath $defaultOutput -Force -ErrorAction SilentlyContinue
-        }
+
+        $isolatedRunner = Join-Path $isolatedRoot 'src/Review/Invoke-ForemanReview.ps1'
+        $defaultOutput = Join-Path $isolatedRoot 'local/actual-results/CHG001-actual.json'
+        $result = & $isolatedRunner -ChangeFile $changeFile
+        $result.changeId | Should -Be 'CHG001'
+        Test-Path -LiteralPath $defaultOutput -PathType Leaf | Should -BeTrue
     }
 
     It 'rejects empty and malformed change files' {

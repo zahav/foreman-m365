@@ -189,6 +189,76 @@ Describe 'ConvertTo-ForemanReport' {
         $report | Should -Match 'CHG001 / CA-001: Review v0\.2\.0\. Path /tenant/policy\.'
     }
 
+    It 'neutralizes terminal controls and line breaks in assessment, finding, and change identifiers' {
+        $files = New-ForemanReportFixtureFiles
+        $escape = [char]27
+        $change = New-ForemanReportChange
+        $change.changeId = "CHG001$escape[31m`r`nInjected"
+        $assessment = New-ForemanReportAssessment
+        $assessment.changeId = $change.changeId
+        $assessment.assessmentId = "assessment$escape[2J`nInjected"
+        $assessment.findings[0].id = "CA$escape[31m-001`rInjected"
+        Save-ForemanReportFixture -Path $files.Change -Value $change
+        Save-ForemanReportFixture -Path $files.Assessment -Value $assessment
+
+        $report = Invoke-ForemanReport -Change $files.Change -Assessment $files.Assessment
+        $normalized = $report.Replace("`r`n", "`n")
+
+        [regex]::IsMatch($normalized, '[\x00-\x09\x0B-\x1F\x7F-\x9F]') | Should -BeFalse
+        $report.Contains('- **Change ID:** CHG001\[31m Injected') | Should -BeTrue
+        $report.Contains('- **Assessment ID:** assessment\[2J Injected') | Should -BeTrue
+        $report.Contains('### Finding CA\[31m-001 Injected') | Should -BeTrue
+        $report.Contains('<br>Injected') | Should -BeFalse
+    }
+
+    It 'removes unsafe C0, DEL, and C1 controls from text while preserving legitimate line breaks' {
+        $files = New-ForemanReportFixtureFiles
+        $unsafeControls = -join (@((0..9) + (11..12) + (14..31) + (127..159)) | ForEach-Object { [char]$_ })
+        $change = New-ForemanReportChange
+        $change.title = "Title${unsafeControls}End"
+        $assessment = New-ForemanReportAssessment
+        $assessment.findings[0].description = "First${unsafeControls}part`r`nSecond`nThird`rFourth"
+        $assessment.findings[0].requiredAction = "Finding${unsafeControls}action"
+        $assessment.requiredActions = @("Required${unsafeControls}action")
+        $assessment.limitations = @("Limit${unsafeControls}end")
+        Save-ForemanReportFixture -Path $files.Change -Value $change
+        Save-ForemanReportFixture -Path $files.Assessment -Value $assessment
+        $originalChange = [System.IO.File]::ReadAllText($files.Change)
+        $originalAssessment = [System.IO.File]::ReadAllText($files.Assessment)
+        $output = Join-Path $TestDrive 'sanitized-report.md'
+
+        $report = Invoke-ForemanReport -Change $files.Change -Assessment $files.Assessment -Output $output
+        $savedReport = [System.IO.File]::ReadAllText($output)
+        $normalized = $report.Replace("`r`n", "`n")
+
+        [regex]::IsMatch($normalized, '[\x00-\x09\x0B-\x1F\x7F-\x9F]') | Should -BeFalse
+        $report.Contains('TitleEnd') | Should -BeTrue
+        $report.Contains('Firstpart<br>Second<br>Third<br>Fourth') | Should -BeTrue
+        $report.Contains('Findingaction') | Should -BeTrue
+        $report.Contains('Requiredaction') | Should -BeTrue
+        $report.Contains('Limitend') | Should -BeTrue
+        ($savedReport -ceq $report) | Should -BeTrue
+        ([System.IO.File]::ReadAllText($files.Change) -ceq $originalChange) | Should -BeTrue
+        ([System.IO.File]::ReadAllText($files.Assessment) -ceq $originalAssessment) | Should -BeTrue
+    }
+
+    It 'escapes Markdown and autolinks after removing embedded controls' {
+        $files = New-ForemanReportFixtureFiles
+        $escape = [char]27
+        $backspace = [char]8
+        $assessment = New-ForemanReportAssessment
+        $assessment.findings[0].description = "ww${escape}w.example.com reviewer${backspace}@example.com <scr${escape}ipt> # heading"
+        Save-ForemanReportFixture -Path $files.Assessment -Value $assessment
+
+        $report = Invoke-ForemanReport -Change $files.Change -Assessment $files.Assessment
+
+        $report.Contains('www&#46;example.com') | Should -BeTrue
+        $report.Contains('reviewer&#64;example.com') | Should -BeTrue
+        $report.Contains('&lt;script&gt; \# heading') | Should -BeTrue
+        $report.Contains([string]$escape) | Should -BeFalse
+        $report.Contains([string]$backspace) | Should -BeFalse
+    }
+
     It 'neutralizes bare URLs and email autolinks in findings and actions' {
         $files = New-ForemanReportFixtureFiles
         $payload = 'www.example.com WWW.example.com reviewer@example.com https://example.com http://example.com ftp://example.com'
