@@ -53,3 +53,6 @@ __pycache__/
 
 # GitHub local configuration
 .github/*
+
+# Local Foreman review artifacts
+/local/reviews/

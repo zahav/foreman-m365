@@ -2,9 +2,9 @@
 
 **Open-source AI-assisted change assurance for Microsoft 365.**
 
-*Independent review. Evidence before implementation.*
+*Challenge every M365 change.*
 
-Foreman-M365 is an open-source framework for improving the quality and security of proposed Microsoft 365 changes. It combines structured review standards, AI-assisted reasoning, and reproducible evaluation to help administrators identify potential security risks, challenge incomplete submissions, and recommend improvements before implementation.
+Foreman-M365 is an open-source framework for reviewing proposed Microsoft 365 changes before implementation. It combines structured review standards, AI-assisted analysis and reproducible evaluation to identify security and operational risks, challenge incomplete submissions and recommend improvements.
 
 ## Who it's for
 
@@ -16,7 +16,7 @@ Foreman-M365 is an open-source framework for improving the quality and security 
 
 ## Project status
 
-**Experimental | v0.1.0 release candidate**
+**Experimental | v0.2.0 in development**
 
 The current implementation provides a documentation-based change-review framework, not live tenant security analysis.
 
@@ -28,12 +28,14 @@ The current implementation provides a documentation-based change-review framewor
 - Expected findings and recommendations
 - JSON Schema contracts for change requests and assessments
 - Offline PowerShell evaluation framework and Pester tests
+- Azure OpenAI review runner and single-command local workflow
+- Deterministic Markdown reporting from validated assessments
 
 ### Not yet supported
 
 - Microsoft Graph collection or live tenant verification
 - Deterministic configuration impact analysis
-- Automated AI model invocation or deployed autonomous agents
+- Deployed autonomous agents
 - ServiceNow or Microsoft Teams integration
 - Change approval, rejection, implementation, or remediation
 
@@ -66,36 +68,49 @@ Install the Python dependency:
 python3 -m pip install jsonschema
 ```
 
-### 1. Configure a reviewer
+### 1. Configure Azure OpenAI
 
-Use [`agent/instructions.md`](agent/instructions.md) as the AI review instructions and [`policies/change-review.md`](policies/change-review.md) as the review standard.
+Set the endpoint, deployment, and either an API key or bearer token in your local PowerShell session:
 
-Do **not** provide the expected-results fixtures to the reviewer.
+```powershell
+$env:AZURE_OPENAI_ENDPOINT = 'https://resource.openai.azure.com'
+$env:AZURE_OPENAI_DEPLOYMENT = 'deployment-name'
+$env:AZURE_OPENAI_API_VERSION = '2024-10-21'
+$env:AZURE_OPENAI_API_KEY = '<your-api-key>'
+```
 
-### 2. Review a synthetic change
+Alternatively set `AZURE_OPENAI_AUTH_TOKEN`; a bearer token takes precedence if both credentials are set. Keep credentials out of source control and use an endpoint and deployment approved for the submitted data.
 
-Submit [`CHG001-ca-exclusion.json`](examples/changes/CHG001-ca-exclusion.json) and request an assessment conforming to [`change-assessment.schema.json`](schemas/change-assessment.schema.json).
+### 2. Run a synthetic review
 
-Save the raw JSON response to `local/actual-results/CHG001-actual.json`. Create that directory if needed.
+```powershell
+./Invoke-Foreman.ps1 `
+    -ChangeFile ./examples/changes/CHG001-ca-exclusion.json `
+    -OutputDirectory (Join-Path $HOME 'foreman-reviews/CHG001')
+```
 
-### 3. Evaluate the assessment
+The workflow requests an assessment, checks schemas, change identity, and evidence-integrity rules, then writes `CHG001-assessment.json` and `CHG001-review.md`. Existing outputs are not overwritten. If report generation fails, the assessment is retained and the command reports the partial failure.
+
+The default `local/reviews/<changeId>/` directory is **not ignored by Git**. Store real submissions and outputs outside the repository and review files before sharing. The complete submitted change is sent to Azure OpenAI.
+
+### 3. Evaluate against the synthetic fixture (optional)
 
 ```powershell
 ./src/Evaluation/Invoke-ForemanEvaluation.ps1 `
     -ChangeFile ./examples/changes/CHG001-ca-exclusion.json `
     -ExpectedFile ./examples/expected-results/CHG001-expected.json `
-    -ActualFile ./local/actual-results/CHG001-actual.json
+    -ActualFile (Join-Path $HOME 'foreman-reviews/CHG001/CHG001-assessment.json')
 ```
 
-The evaluator checks schema compliance, recommendation, required findings, severity, review dimensions, and evidence discipline. Matching finding IDs does not prove semantic correctness; review the actual findings manually.
+The evaluator checks schema compliance, recommendation, required findings, severity, review dimensions, and evidence discipline. Expected-result fixtures are for evaluation, not AI reviewer input. Matching finding IDs does not prove semantic correctness; review the actual findings manually.
 
 ### 4. Run tests
 
 ```powershell
-Invoke-Pester ./tests/Evaluation.Tests.ps1 -Output Detailed
+Invoke-Pester ./tests -Output Detailed
 ```
 
-See [`docs/quickstart.md`](docs/quickstart.md) for more detail.
+Tests use synthetic data and mocked provider responses. See [`docs/local-workflow.md`](docs/local-workflow.md) for configuration, output handling, and limitations; [`docs/markdown-reporting.md`](docs/markdown-reporting.md) covers offline reporting.
 
 ## Synthetic test scenarios
 
@@ -108,7 +123,7 @@ The dataset includes risky, well-designed, and emergency changes to test both is
 - **Independent review:** Challenge unsupported assumptions and incomplete submissions.
 - **Evidence first:** Distinguish verified facts, potential risks, and unknown outcomes.
 - **Offline-first:** Future PowerShell analyzers should run without Azure dependencies.
-- **Read-only:** Technical analysis must not modify production configuration.
+- **Read-only:** Foreman assesses proposed changes without modifying Microsoft 365 tenant configuration.
 - **Least privilege:** Collect only the evidence required for supported checks.
 - **Reproducibility:** Deterministic checks should produce consistent results from identical inputs.
 - **Human accountability:** Formal change approval remains with authorized people.
@@ -122,10 +137,10 @@ See [`docs/architecture.md`](docs/architecture.md) and [`docs/roadmap.md`](docs/
 | Version | Focus |
 |---|---|
 | v0.1.0 | Review framework and evaluation |
-| v0.2.0 | Offline PowerShell security analysis |
-| v0.3.0 | Read-only Microsoft Graph collection |
-| v0.4.0 | Extensible policy framework |
-| v0.5.0 | Optional AI agent integration |
+| v0.2.0 | Azure OpenAI-assisted local review and Markdown reporting |
+| v0.3.0 | Azure Functions HTTP API for change-review submissions |
+| v0.4.0 | Read-only Microsoft Graph collection |
+| v0.5.0 | Optional agent integration |
 | v0.6.0 | Before-and-after impact analysis |
 | v0.7.0 | Reporting and integration contracts |
 | v0.8.0 | Security and quality hardening |
