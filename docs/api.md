@@ -89,10 +89,10 @@ Function-generated errors use this JSON shape, with a new server-generated corre
 | 413 | `request_too_large` | Request exceeds the configured limit |
 | 415 | `unsupported_media_type` | Content type is not JSON with UTF-8 encoding |
 | 500 | `internal_error` | Configuration, workflow, provider, validator, cleanup, or unexpected internal failure |
-| 502 | `invalid_assessment` | Assessment artifact independently identified as invalid or inconsistent |
-| 504 | `review_timeout` | The function's overall synchronous deadline was reached |
+| 502 | `invalid_assessment` | Assessment identified as invalid or inconsistent |
+| 504 | `review_timeout` | An identifiable provider timeout or the function's overall deadline was reached |
 
-The existing workflow flattens provider failures, so throttling, provider timeouts, refusals, malformed responses, and provider unavailability cannot always be reliably distinguished; such failures return generic 500 rather than guessing from error text. A 504 is returned only for the function's own identifiable deadline. Error responses do not include validator diagnostics, submitted payloads, tokens, or internal paths. Easy Auth, the Functions host, or an upstream proxy may reject requests before the function and return their own status and body.
+The workflow classifies explicit assessment validation failures and provider `TimeoutException`s, including those directly wrapped in an `OperationCanceledException`. Other provider failures, including cancellations without a typed timeout cause or timeouts identifiable only from their messages, return generic 500 rather than guessing from error text. Error responses do not include validator diagnostics, submitted payloads, tokens, or internal paths. Easy Auth, the Functions host, or an upstream proxy may reject requests before the function and return their own status and body.
 
 ## Packaging and local tests
 

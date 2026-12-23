@@ -399,6 +399,14 @@ $changeForPrompt
         if ($statusCodeText -match '^(.*\.)?(\d{3})$') {
             $statusCodeText = $Matches[2]
         }
+        if ($_.Exception -is [System.TimeoutException] -or
+            ($_.Exception -is [System.OperationCanceledException] -and
+                $_.Exception.InnerException -is [System.TimeoutException])) {
+            $exception = [System.TimeoutException]::new("Azure OpenAI request timed out after $TimeoutSeconds seconds.")
+            throw [System.Management.Automation.ErrorRecord]::new(
+                $exception, 'ForemanProviderTimeout', [System.Management.Automation.ErrorCategory]::OperationTimeout, $null
+            )
+        }
         if (
             ($_.Exception -is [System.Threading.Tasks.TaskCanceledException]) -or
             ($_.Exception -is [System.OperationCanceledException]) -or
@@ -406,10 +414,7 @@ $changeForPrompt
         ) {
             throw 'Azure OpenAI request was cancelled.'
         }
-        if (
-            ($_.Exception -is [System.TimeoutException]) -or
-            ($message -match 'timed? out|timeout')
-        ) {
+        if ($message -match 'timed? out|timeout') {
             throw "Azure OpenAI request timed out after $TimeoutSeconds seconds."
         }
         if ($statusCodeText -eq '401' -or $message -match '401|unauthorized') {
@@ -476,7 +481,10 @@ $changeForPrompt
         $assessment = [string]$assessmentText | ConvertFrom-Json -ErrorAction Stop
     }
     catch {
-        throw "Azure OpenAI returned malformed JSON: $($_.Exception.Message)"
+        $exception = [System.IO.InvalidDataException]::new("Azure OpenAI returned malformed JSON: $($_.Exception.Message)")
+        throw [System.Management.Automation.ErrorRecord]::new(
+            $exception, 'ForemanInvalidAssessment', [System.Management.Automation.ErrorCategory]::InvalidData, $null
+        )
     }
 
     $tempAssessment = Join-Path ([System.IO.Path]::GetTempPath()) ("foreman-assessment-" + [guid]::NewGuid().ToString('N') + '.json')
@@ -485,7 +493,10 @@ $changeForPrompt
         $assessmentValidation = Invoke-ForemanSchemaValidation -SchemaFile $assessmentSchema -InstanceFile $tempAssessment
         if (-not $assessmentValidation.Valid) {
             $details = ($assessmentValidation.Errors | ForEach-Object { "$($_.path): $($_.message)" }) -join '; '
-            throw "Assessment failed schema validation: $details"
+            $exception = [System.IO.InvalidDataException]::new("Assessment failed schema validation: $details")
+            throw [System.Management.Automation.ErrorRecord]::new(
+                $exception, 'ForemanInvalidAssessment', [System.Management.Automation.ErrorCategory]::InvalidData, $null
+            )
         }
     }
     finally {
@@ -495,13 +506,21 @@ $changeForPrompt
     }
 
     if ($assessment.changeId -cne $change.changeId) {
-        throw "Assessment changeId '$($assessment.changeId)' does not match submitted changeId '$($change.changeId)'."
+        $exception = [System.IO.InvalidDataException]::new(
+            "Assessment changeId '$($assessment.changeId)' does not match submitted changeId '$($change.changeId)'."
+        )
+        throw [System.Management.Automation.ErrorRecord]::new(
+            $exception, 'ForemanInvalidAssessment', [System.Management.Automation.ErrorCategory]::InvalidData, $null
+        )
     }
 
     $integrity = Test-ForemanAssessment -Assessment $assessment -Change $change
     if (-not $integrity.Valid) {
         $details = ($integrity.Errors | ForEach-Object { $_ }) -join '; '
-        throw "Assessment failed evidence-integrity validation: $details"
+        $exception = [System.IO.InvalidDataException]::new("Assessment failed evidence-integrity validation: $details")
+        throw [System.Management.Automation.ErrorRecord]::new(
+            $exception, 'ForemanInvalidAssessment', [System.Management.Automation.ErrorCategory]::InvalidData, $null
+        )
     }
 
     $outputDirectory = Split-Path -Parent $OutputFile

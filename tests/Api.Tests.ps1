@@ -710,11 +710,120 @@ Describe 'Cleanup warning stream' {
 }
 
 Describe 'Isolated workflow subprocess' {
+    BeforeAll {
+        function New-ApiOfflineWorkflow {
+            [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'The test fixture must be created unconditionally.')]
+            param([string]$Destination)
+
+            $root = Split-Path -Parent $PSScriptRoot
+            New-Item -ItemType Directory -Path $Destination | Out-Null
+            Copy-Item -Path (Join-Path $root 'src'), (Join-Path $root 'schemas'), `
+                (Join-Path $root 'agent'), (Join-Path $root 'policies') -Destination $Destination -Recurse
+            $env:FOREMAN_TEST_ASSESSMENT = Join-Path $Destination 'synthetic-assessment.json'
+            Get-ApiAssessment | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $env:FOREMAN_TEST_ASSESSMENT -Encoding utf8
+            $env:FOREMAN_TEST_RECORDS = Join-Path $Destination 'provider-records'
+            New-Item -ItemType Directory -Path $env:FOREMAN_TEST_RECORDS | Out-Null
+            $provider = @'
+function Invoke-RestMethod {
+    [CmdletBinding()]
+    param($Method, $Uri, $Headers, $Body, $TimeoutSec)
+    $record = @{
+        directory = $env:TEMP
+        request = $Body
+    } | ConvertTo-Json -Compress
+    $recordPath = Join-Path $env:FOREMAN_TEST_RECORDS ("$([guid]::NewGuid().ToString('N')).json")
+    [System.IO.File]::WriteAllText($recordPath, $record)
+    if ($env:FOREMAN_TEST_GATE -eq 'true') {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        while (@(Get-ChildItem -LiteralPath $env:FOREMAN_TEST_RECORDS -Filter '*.json').Count -lt 2) {
+            if ($clock.Elapsed.TotalSeconds -gt 25) {
+                throw 'Synthetic concurrency gate timed out.'
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    switch ($env:FOREMAN_TEST_PROVIDER_MODE) {
+        'timeout' { throw [TimeoutException]::new('Synthetic cancellation and timeout synthetic-key /internal/path') }
+        'nested-timeout' {
+            throw [System.Threading.Tasks.TaskCanceledException]::new(
+                'Synthetic cancellation', [TimeoutException]::new('Synthetic provider timeout')
+            )
+        }
+        'timeout-text' { throw [InvalidOperationException]::new('Synthetic timeout synthetic-key /internal/path') }
+        'cancelled' { throw [System.Threading.Tasks.TaskCanceledException]::new('Synthetic timeout') }
+        'error' { throw [InvalidOperationException]::new('Synthetic failure synthetic-key /internal/path') }
+        'invaliddata' { throw [System.IO.InvalidDataException]::new('Synthetic provider failure synthetic-key /internal/path') }
+        'malformed' {
+            return [pscustomobject]@{
+                choices = @([pscustomobject]@{
+                    finish_reason = 'stop'
+                    message = [pscustomobject]@{ content = '{not-json' }
+                })
+            }
+        }
+    }
+    return [pscustomobject]@{
+        choices = @([pscustomobject]@{
+            finish_reason = 'stop'
+            message = [pscustomobject]@{ content = (Get-Content -LiteralPath $env:FOREMAN_TEST_ASSESSMENT -Raw) }
+        })
+    }
+}
+'@
+            $workflow = Get-Content -LiteralPath (Join-Path $root 'Invoke-Foreman.ps1') -Raw
+            $workflow = $workflow.Replace("`$ErrorActionPreference = 'Stop'", "$provider`n`$ErrorActionPreference = 'Stop'")
+            Set-Content -LiteralPath (Join-Path $Destination 'Invoke-Foreman.ps1') -Value $workflow -Encoding utf8
+        }
+
+        function Invoke-ApiWorkflowWrapper {
+            param([string]$WorkflowRoot, [string]$OutputDirectory)
+
+            $root = Split-Path -Parent $PSScriptRoot
+            $start = [System.Diagnostics.ProcessStartInfo]::new()
+            $start.FileName = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
+            foreach ($argument in @(
+                '-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+                (Join-Path $root 'api/ReviewSubmission/Invoke-ReviewWorkflow.ps1'),
+                '-WorkflowPath', (Join-Path $WorkflowRoot 'Invoke-Foreman.ps1'),
+                '-ChangeFile', (Join-Path $root 'examples/changes/CHG001-ca-exclusion.json'),
+                '-OutputDirectory', $OutputDirectory, '-TimeoutSeconds', '30'
+            )) {
+                $start.ArgumentList.Add($argument)
+            }
+            $start.UseShellExecute = $false
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            $process = [System.Diagnostics.Process]::new()
+            $process.StartInfo = $start
+            try {
+                if (-not $process.Start()) {
+                    throw 'Could not start workflow wrapper.'
+                }
+                $stdout = $process.StandardOutput.ReadToEndAsync()
+                $stderr = $process.StandardError.ReadToEndAsync()
+                if (-not $process.WaitForExit(30000)) {
+                    $process.Kill($true)
+                    throw 'Workflow wrapper test timed out.'
+                }
+                return [pscustomobject]@{
+                    ExitCode = $process.ExitCode
+                    Stdout = $stdout.GetAwaiter().GetResult()
+                    Stderr = $stderr.GetAwaiter().GetResult()
+                }
+            }
+            finally {
+                $process.Dispose()
+            }
+        }
+    }
+
     BeforeEach {
         $script:savedWorkflowEnvironment = @{}
         foreach ($name in @(
             'AZURE_OPENAI_ENDPOINT', 'AZURE_OPENAI_DEPLOYMENT', 'AZURE_OPENAI_API_VERSION',
             'AZURE_OPENAI_API_KEY', 'AZURE_OPENAI_AUTH_TOKEN', 'FOREMAN_TEST_ASSESSMENT',
+            'FOREMAN_TEST_RECORDS', 'FOREMAN_TEST_GATE', 'FOREMAN_TEST_PROVIDER_MODE',
+            'FOREMAN_TRUST_EASY_AUTH', 'WEBSITE_AUTH_ENABLED', 'WEBSITE_INSTANCE_ID',
             'FOREMAN_API_TIMEOUT_SECONDS', 'FOREMAN_API_PROVIDER_TIMEOUT_SECONDS'
         )) {
             $script:savedWorkflowEnvironment[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -725,6 +834,8 @@ Describe 'Isolated workflow subprocess' {
         $env:AZURE_OPENAI_AUTH_TOKEN = $null
         $env:FOREMAN_API_TIMEOUT_SECONDS = $null
         $env:FOREMAN_API_PROVIDER_TIMEOUT_SECONDS = $null
+        $env:FOREMAN_TEST_GATE = $null
+        $env:FOREMAN_TEST_PROVIDER_MODE = $null
         $global:ForemanApiTestDirectories = [System.Collections.Generic.List[string]]::new()
         Mock Get-ForemanAuthenticationContext -ModuleName ForemanApi {
             [pscustomobject]@{ Authenticated = $true; Roles = @('Foreman.Review.Submit') }
@@ -750,58 +861,141 @@ Describe 'Isolated workflow subprocess' {
     }
 
     It 'executes the real CLI and reporting in a child with a synthetic offline provider' {
-        $root = Split-Path -Parent $PSScriptRoot
         $global:ForemanApiTestRoot = Join-Path $TestDrive 'workflow'
-        New-Item -ItemType Directory -Path $global:ForemanApiTestRoot | Out-Null
-        Copy-Item -Path (Join-Path $root 'src'), (Join-Path $root 'schemas'), `
-            (Join-Path $root 'agent'), (Join-Path $root 'policies') -Destination $global:ForemanApiTestRoot -Recurse
-        $env:FOREMAN_TEST_ASSESSMENT = Join-Path $global:ForemanApiTestRoot 'synthetic-assessment.json'
-        Get-ApiAssessment | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $env:FOREMAN_TEST_ASSESSMENT -Encoding utf8
-        $provider = @'
-function Invoke-RestMethod {
-    [CmdletBinding()]
-    param($Method, $Uri, $Headers, $Body, $TimeoutSec)
-    return [pscustomobject]@{
-        choices = @([pscustomobject]@{
-            finish_reason = 'stop'
-            message = [pscustomobject]@{ content = (Get-Content -LiteralPath $env:FOREMAN_TEST_ASSESSMENT -Raw) }
-        })
-    }
-}
-'@
-        $workflow = Get-Content -LiteralPath (Join-Path $root 'Invoke-Foreman.ps1') -Raw
-        $workflow = $workflow.Replace("`$ErrorActionPreference = 'Stop'", "$provider`n`$ErrorActionPreference = 'Stop'")
-        Set-Content -LiteralPath (Join-Path $global:ForemanApiTestRoot 'Invoke-Foreman.ps1') -Value $workflow -Encoding utf8
+        New-ApiOfflineWorkflow -Destination $global:ForemanApiTestRoot
 
+        $wrapper = Invoke-ApiWorkflowWrapper -WorkflowRoot $global:ForemanApiTestRoot `
+            -OutputDirectory (Join-Path $TestDrive 'wrapper-success')
+        $wrapper.ExitCode | Should -Be 0
+        ($wrapper.Stdout | ConvertFrom-Json).changeId | Should -BeExactly 'CHG001'
+        $wrapper.Stderr | Should -BeNullOrEmpty
         $response = Get-ApiResponse (Get-ApiRequest)
         [int]$response.StatusCode | Should -Be 200
-        ($response.Body | ConvertFrom-Json).assessment.assessmentId | Should -BeExactly 'assessment-synthetic-001'
+        $body = $response.Body | ConvertFrom-Json
+        $body.assessment.assessmentId | Should -BeExactly 'assessment-synthetic-001'
+        $body.assessment.changeId | Should -BeExactly 'CHG001'
+        $body.correlationId | Should -Match '^[0-9a-f-]{36}$'
         $global:ForemanApiTestDirectories | Should -HaveCount 1
         [System.IO.Directory]::Exists($global:ForemanApiTestDirectories[0]) | Should -BeFalse
         $response.Body | Should -Not -Match 'synthetic-key'
+        $response.Body | Should -Not -Match '"choices"|finish_reason'
+        $response.Body.Contains($global:ForemanApiTestDirectories[0]) | Should -BeFalse
         $response.Body.Contains($global:ForemanApiTestRoot) | Should -BeFalse
+        $records = @(Get-ChildItem -LiteralPath $env:FOREMAN_TEST_RECORDS -Filter '*.json')
+        $records | Should -HaveCount 2
+        $providerRequest = (Get-Content -LiteralPath $records[0].FullName -Raw | ConvertFrom-Json).request | ConvertFrom-Json
+        $providerRequest.messages[1].content | Should -Match '"changeId":"CHG001"'
+    }
 
+    It 'fails safely when the actual workflow receives <kind> from the provider' -ForEach @(
+        @{ kind = 'a schema-invalid assessment'; failure = 'schema'; exitCode = 2; status = 502; code = 'invalid_assessment' }
+        @{ kind = 'an evidence-integrity failure'; failure = 'evidence'; exitCode = 2; status = 502; code = 'invalid_assessment' }
+        @{ kind = 'an assessment for another change'; failure = 'identity'; exitCode = 2; status = 502; code = 'invalid_assessment' }
+        @{ kind = 'malformed assessment JSON'; failure = 'malformed'; exitCode = 2; status = 502; code = 'invalid_assessment' }
+        @{ kind = 'a provider timeout'; failure = 'timeout'; exitCode = 3; status = 504; code = 'review_timeout' }
+        @{ kind = 'a timeout wrapped in cancellation'; failure = 'nested-timeout'; exitCode = 3; status = 504; code = 'review_timeout' }
+        @{ kind = 'an untyped timeout message'; failure = 'timeout-text'; exitCode = 1; status = 500; code = 'internal_error' }
+        @{ kind = 'a cancellation'; failure = 'cancelled'; exitCode = 1; status = 500; code = 'internal_error' }
+        @{ kind = 'an unclassified provider failure'; failure = 'error'; exitCode = 1; status = 500; code = 'internal_error' }
+        @{ kind = 'a provider InvalidDataException'; failure = 'invaliddata'; exitCode = 1; status = 500; code = 'internal_error' }
+    ) {
+        $global:ForemanApiTestRoot = Join-Path $TestDrive "workflow-$failure"
+        New-ApiOfflineWorkflow -Destination $global:ForemanApiTestRoot
+        $assessment = Get-ApiAssessment
+        switch ($failure) {
+            'schema' { $assessment.PSObject.Properties.Remove('reviewDimensions') }
+            'evidence' { $assessment.findings[0].evidenceRefs = @() }
+            'identity' { $assessment.changeId = 'CHG002' }
+            'timeout' { $env:FOREMAN_TEST_PROVIDER_MODE = 'timeout' }
+            'nested-timeout' { $env:FOREMAN_TEST_PROVIDER_MODE = 'nested-timeout' }
+            'timeout-text' { $env:FOREMAN_TEST_PROVIDER_MODE = 'timeout-text' }
+            'cancelled' { $env:FOREMAN_TEST_PROVIDER_MODE = 'cancelled' }
+            'error' { $env:FOREMAN_TEST_PROVIDER_MODE = 'error' }
+            'invaliddata' { $env:FOREMAN_TEST_PROVIDER_MODE = 'invaliddata' }
+            'malformed' { $env:FOREMAN_TEST_PROVIDER_MODE = 'malformed' }
+        }
+        $assessment | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $env:FOREMAN_TEST_ASSESSMENT -Encoding utf8
+        $wrapper = Invoke-ApiWorkflowWrapper -WorkflowRoot $global:ForemanApiTestRoot `
+            -OutputDirectory (Join-Path $TestDrive "wrapper-$failure")
+        $wrapper.ExitCode | Should -Be $exitCode
+        $wrapper.Stdout | Should -BeNullOrEmpty
+        $wrapper.Stderr | Should -BeExactly 'Review workflow failed.'
+        $response = Get-ApiResponse (Get-ApiRequest)
+        [int]$response.StatusCode | Should -Be $status
+        $body = $response.Body | ConvertFrom-Json
+        $body.error.code | Should -BeExactly $code
+        $body.PSObject.Properties['assessment'] | Should -BeNullOrEmpty
+        $response.Body | Should -Not -Match 'synthetic-key|/internal/path|finish_reason|choices'
+        $global:ForemanApiTestDirectories | Should -HaveCount 1
+        $response.Body.Contains($global:ForemanApiTestDirectories[0]) | Should -BeFalse
+        [System.IO.Directory]::Exists($global:ForemanApiTestDirectories[0]) | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $env:FOREMAN_TEST_RECORDS -Filter '*.json') | Should -HaveCount 2
+    }
+
+    It 'maps an unknown child exit code to a safe HTTP 500' {
+        $global:ForemanApiTestRoot = Join-Path $TestDrive 'unknown-exit'
+        New-Item -ItemType Directory -Path $global:ForemanApiTestRoot | Out-Null
+        @'
+param($ChangeFile, $OutputDirectory, $TimeoutSeconds)
+[System.Environment]::Exit(17)
+'@ | Set-Content -LiteralPath (Join-Path $global:ForemanApiTestRoot 'Invoke-Foreman.ps1') -Encoding utf8
+        $wrapper = Invoke-ApiWorkflowWrapper -WorkflowRoot $global:ForemanApiTestRoot `
+            -OutputDirectory (Join-Path $TestDrive 'wrapper-unknown')
+        $wrapper.ExitCode | Should -Be 17
+        $wrapper.Stdout | Should -BeNullOrEmpty
+        $response = Get-ApiResponse (Get-ApiRequest)
+        [int]$response.StatusCode | Should -Be 500
+        ($response.Body | ConvertFrom-Json).error.code | Should -BeExactly 'internal_error'
+        $response.Body | Should -Not -Match 'synthetic-key|unknown-exit'
+        $global:ForemanApiTestDirectories | Should -HaveCount 1
+        [System.IO.Directory]::Exists($global:ForemanApiTestDirectories[0]) | Should -BeFalse
+    }
+
+    It 'isolates overlapping authorized submissions with the same change ID' {
+        $root = Split-Path -Parent $PSScriptRoot
+        $global:ForemanApiTestRoot = Join-Path $TestDrive 'concurrent-workflow'
+        New-ApiOfflineWorkflow -Destination $global:ForemanApiTestRoot
         $stagedApi = Join-Path $global:ForemanApiTestRoot 'api'
         New-Item -ItemType Directory -Path $stagedApi | Out-Null
         Copy-Item -Path (Join-Path $root 'api/Modules'), (Join-Path $root 'api/ReviewSubmission') -Destination $stagedApi -Recurse
         $module = Join-Path $stagedApi 'Modules/ForemanApi/ForemanApi.psm1'
+        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
+        $env:WEBSITE_AUTH_ENABLED = 'true'
+        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
+        $env:FOREMAN_TEST_GATE = 'true'
+        $principal = @{ auth_typ = 'aad'; claims = @(@{ typ = 'roles'; val = 'Foreman.Review.Submit' }) } |
+            ConvertTo-Json -Depth 5 -Compress
+        $header = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($principal))
         $jobs = @(
             1..2 | ForEach-Object {
-                Start-ThreadJob -ArgumentList $module, $script:validChange -ScriptBlock {
-                    param($modulePath, $json)
+                Start-ThreadJob -ArgumentList $module, $script:validChange, $header -ScriptBlock {
+                    param($modulePath, $json, $identityHeader)
                     Import-Module $modulePath -Force
-                    & (Get-Module ForemanApi) {
-                        param($inputJson)
-                        Invoke-ForemanApiReview -Json $inputJson -ChangeId 'CHG001' `
-                            -ProviderTimeoutSeconds 30 -TimeoutMilliseconds 30000 -CorrelationId ([guid]::NewGuid())
-                    } $json
+                    Invoke-ForemanSubmission -Request @{
+                        Method = 'POST'
+                        Headers = @{ 'content-type' = 'application/json'; 'x-ms-client-principal' = $identityHeader }
+                        RawBody = $json
+                    }
                 }
             }
         )
         try {
-            $assessments = @($jobs | Receive-Job -Wait -ErrorAction Stop)
-            $assessments | Should -HaveCount 2
-            @($assessments | Where-Object { $_.assessmentId -ceq 'assessment-synthetic-001' }) | Should -HaveCount 2
+            $responses = @($jobs | Receive-Job -Wait -ErrorAction Stop)
+            $responses | Should -HaveCount 2
+            @($responses | Where-Object StatusCode -EQ 200) | Should -HaveCount 2
+            foreach ($response in $responses) {
+                ($response.Body | ConvertFrom-Json).assessment.changeId | Should -BeExactly 'CHG001'
+            }
+            $records = @(Get-ChildItem -LiteralPath $env:FOREMAN_TEST_RECORDS -Filter '*.json' |
+                ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
+            $records | Should -HaveCount 2
+            @($records.directory | Sort-Object -Unique) | Should -HaveCount 2
+            foreach ($directory in $records.directory) {
+                [System.IO.Directory]::Exists($directory) | Should -BeFalse
+                foreach ($response in $responses) {
+                    $response.Body.Contains($directory) | Should -BeFalse
+                }
+            }
         }
         finally {
             $jobs | Remove-Job -Force
@@ -923,6 +1117,41 @@ Describe 'Easy Auth context boundary' {
         $request = Get-ApiRequest
         $request.Headers['x-ms-client-principal'] = $script:principalHeader
         (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeFalse
+    }
+
+    It 'rejects <condition> before executing the review through the HTTP handler' -ForEach @(
+        @{ condition = 'missing identity'; configured = $false; includePrincipal = $false; status = 401 }
+        @{ condition = 'a forged principal without a trusted boundary'; configured = $false; includePrincipal = $true; status = 401 }
+        @{ condition = 'a trusted principal without the submit role'; configured = $true; includePrincipal = $true; status = 403 }
+    ) {
+        Mock Invoke-ForemanReviewProcess -ModuleName ForemanApi { throw 'Review must not run.' }
+        $request = Get-ApiRequest
+        if ($configured) {
+            $env:FOREMAN_TRUST_EASY_AUTH = 'true'
+            $env:WEBSITE_AUTH_ENABLED = 'true'
+            $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
+            $principal = @{ auth_typ = 'aad'; claims = @(@{ typ = 'roles'; val = 'Other.Role' }) } |
+                ConvertTo-Json -Depth 5 -Compress
+            $request.Headers['x-ms-client-principal'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($principal))
+        }
+        elseif ($includePrincipal) {
+            $request.Headers['x-ms-client-principal'] = $script:principalHeader
+        }
+        [int](Get-ApiResponse $request).StatusCode | Should -Be $status
+        Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
+    }
+
+    It 'passes an authorized principal to request validation before executing a review' {
+        Mock Invoke-ForemanReviewProcess -ModuleName ForemanApi { throw 'Review must not run.' }
+        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
+        $env:WEBSITE_AUTH_ENABLED = 'true'
+        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
+        $request = Get-ApiRequest '{malformed'
+        $request.Headers['x-ms-client-principal'] = $script:principalHeader
+        $response = Get-ApiResponse $request
+        [int]$response.StatusCode | Should -Be 400
+        ($response.Body | ConvertFrom-Json).error.code | Should -BeExactly 'invalid_json'
+        Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
     }
 
     It 'requires all hosting trust configuration before reading principal claims' -ForEach @(

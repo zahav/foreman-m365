@@ -13,6 +13,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path $PSScriptRoot).Path
 $assessmentPath = $null
 $reportPath = $null
+$reviewFailureId = $null
 
 function Get-ForemanWorkflowChange {
     param([Parameter(Mandatory)][string]$Path)
@@ -112,7 +113,16 @@ try {
         $reviewArguments.ApiVersion = $ApiVersion
     }
 
-    $assessment = Invoke-ForemanWorkflowCommand -ScriptPath $runner -Arguments $reviewArguments
+    try {
+        $assessment = Invoke-ForemanWorkflowCommand -ScriptPath $runner -Arguments $reviewArguments
+    }
+    catch {
+        if (($_.FullyQualifiedErrorId -ceq 'ForemanProviderTimeout' -and $_.Exception -is [System.TimeoutException]) -or
+            ($_.FullyQualifiedErrorId -ceq 'ForemanInvalidAssessment' -and $_.Exception -is [System.IO.InvalidDataException])) {
+            $reviewFailureId = $_.FullyQualifiedErrorId
+        }
+        throw
+    }
     if (-not (Test-Path -LiteralPath $assessmentPath -PathType Leaf)) {
         throw "Review runner did not produce an assessment file: $assessmentPath"
     }
@@ -166,5 +176,18 @@ catch {
         "assessment=$assessmentExists"
         "report=$reportExists"
     ) -join ', '
-    throw "Foreman workflow failed: $($_.Exception.Message) Artifacts: $artifactStatus."
+    $message = "Foreman workflow failed: $($_.Exception.Message) Artifacts: $artifactStatus."
+    if ($reviewFailureId -ceq 'ForemanProviderTimeout') {
+        throw [System.Management.Automation.ErrorRecord]::new(
+            [System.TimeoutException]::new($message), $reviewFailureId,
+            [System.Management.Automation.ErrorCategory]::OperationTimeout, $null
+        )
+    }
+    if ($reviewFailureId -ceq 'ForemanInvalidAssessment') {
+        throw [System.Management.Automation.ErrorRecord]::new(
+            [System.IO.InvalidDataException]::new($message), $reviewFailureId,
+            [System.Management.Automation.ErrorCategory]::InvalidData, $null
+        )
+    }
+    throw $message
 }

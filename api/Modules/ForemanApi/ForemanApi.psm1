@@ -229,8 +229,11 @@ function Invoke-ForemanReviewProcess {
                 throw [System.TimeoutException]::new('Review workflow timed out.')
             }
         }
-        if ($process.ExitCode -ne 0) {
-            throw 'Review workflow failed.'
+        switch ($process.ExitCode) {
+            0 { }
+            2 { throw [System.IO.InvalidDataException]::new('Review assessment is invalid.') }
+            3 { throw [System.TimeoutException]::new('Review provider timed out.') }
+            default { throw 'Review workflow failed.' }
         }
         return ConvertFrom-Json -InputObject $output.Result -ErrorAction Stop
     }

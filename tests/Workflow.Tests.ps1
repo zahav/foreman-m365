@@ -169,6 +169,27 @@ Describe 'Invoke-Foreman workflow' {
         $errorRecord.Exception.Message | Should -Not -Match 'synthetic-key'
     }
 
+    It 'preserves an identifiable provider timeout and useful CLI context' {
+        Mock Invoke-RestMethod {
+            throw [System.TimeoutException]::new('Synthetic timeout with synthetic-key')
+        }
+
+        $errorRecord = $null
+        try {
+            & (Join-Path (Split-Path -Parent $PSScriptRoot) 'Invoke-Foreman.ps1') `
+                -ChangeFile (Join-Path (Split-Path -Parent $PSScriptRoot) 'examples/changes/CHG001-ca-exclusion.json') `
+                -OutputDirectory (Join-Path $TestDrive 'provider-timeout')
+        }
+        catch {
+            $errorRecord = $_
+        }
+
+        $errorRecord.FullyQualifiedErrorId | Should -BeExactly 'ForemanProviderTimeout'
+        $errorRecord.Exception | Should -BeOfType ([System.TimeoutException])
+        $errorRecord.Exception.Message | Should -Match 'timed out.*Artifacts: assessment=False, report=False'
+        $errorRecord.Exception.Message | Should -Not -Match 'synthetic-key'
+    }
+
     It 'rejects invalid assessments before report generation' {
         Mock Invoke-RestMethod {
             $assessment = Get-ForemanWorkflowAssessment
