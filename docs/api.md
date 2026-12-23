@@ -2,6 +2,8 @@
 
 The Azure Functions v4 PowerShell project provides a health endpoint and a synchronous review endpoint. After authentication and validation, the endpoint invokes the existing review workflow, validates its assessment, and generates a Markdown report before returning the assessment. Nothing is queued or durably stored. This integration is not production-ready until deployment, authentication, and provider access have been verified.
 
+See the [deployment and operations guide](api-deployment.md) for supported Azure worker versions, security configuration, and deployment acceptance checks; the local 7.4 example below is not a deployment recommendation.
+
 ## Review submission
 
 `POST /api/v1/reviews` accepts a UTF-8 `application/json` body conforming to [`change-request.schema.json`](../schemas/change-request.schema.json). The schema is unchanged. The `changeId` must additionally be 1-128 ASCII letters, numbers, underscores, or hyphens, beginning with a letter or number. Submitted properties are data, not filesystem paths or instructions to execute.
