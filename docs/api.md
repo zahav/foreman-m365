@@ -2,7 +2,7 @@
 
 The Azure Functions v4 PowerShell project provides a health endpoint and a synchronous review endpoint. After authentication and validation, the endpoint invokes the existing review workflow, validates its assessment, and generates a Markdown report before returning the assessment. Nothing is queued or durably stored. This integration is not production-ready until deployment, authentication, and provider access have been verified.
 
-See the [deployment and operations guide](api-deployment.md) for supported Azure worker versions, security configuration, and deployment acceptance checks; the local 7.4 example below is not a deployment recommendation.
+See the [deployment and operations guide](api-deployment.md) for runtime configuration, security requirements, and deployment acceptance checks.
 
 ## Review submission
 
@@ -98,7 +98,7 @@ The workflow classifies explicit assessment validation failures and provider `Ti
 
 ## Packaging and local tests
 
-The API requires Functions runtime v4, a PowerShell runtime based on .NET 7 or later (for example PowerShell 7.4), an executable `pwsh` on PATH, Python 3, and the `jsonschema` package. Choose a supported hosting environment that supplies them. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and either `AZURE_OPENAI_AUTH_TOKEN` or `AZURE_OPENAI_API_KEY`; `AZURE_OPENAI_API_VERSION` is optional. Manage credentials securely outside source control. The existing runner restricts the endpoint to approved Azure OpenAI hostnames.
+The API baseline is Azure Functions runtime v4 with the PowerShell 7.6 worker, which requires .NET 10 for local worker execution. The API also requires an executable `pwsh` on PATH, Python 3, and the `jsonschema` package. The standalone local CLI continues to support PowerShell 7+. Choose a supported hosting environment that supplies these dependencies. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and either `AZURE_OPENAI_AUTH_TOKEN` or `AZURE_OPENAI_API_KEY`; `AZURE_OPENAI_API_VERSION` is optional. Manage credentials securely outside source control. The existing runner restricts the endpoint to approved Azure OpenAI hostnames.
 
 The Function App deployment root must include `Invoke-Foreman.ps1`, `src/Review`, `src/Reporting`, `src/Evaluation`, `schemas`, `agent/instructions.md`, and `policies/change-review.md` alongside `host.json`, the function directories, and `Modules`. Publishing only the repository's `api` directory will fail closed with HTTP 500.
 
@@ -121,7 +121,20 @@ Copy-Item ./policies/change-review.md -Destination "$stage/policies"
 
 Publish from the staged Function App root using the supported deployment mechanism for the chosen hosting plan. Provision Python and `jsonschema` in that runtime separately; staging does not install them. Do not include local settings, credentials, or synthetic test credentials in deployment artifacts.
 
-For local host verification, install Azure Functions Core Tools v4 and a compatible .NET runtime, copy `api/local.settings.example.json` to the ignored `api/local.settings.json`, select the PowerShell 7.4 worker with `FUNCTIONS_WORKER_RUNTIME_VERSION` set to `7.4`, and run `func start` from `api`. The example's generic `~7` selection may select an older worker that does not meet the API's .NET requirement. The health route is `GET /api/health`. The PowerShell worker exposes the request's `RawBody` separately from the automatically deserialized `Body`; the function validates the raw representation. Easy Auth is not present locally: valid and malformed submissions fail closed with 401 before application body validation, including requests with forged identity headers. Never set the Easy Auth trust or platform variables to simulate authentication on a running host.
+For local host verification, install Azure Functions Core Tools v4 with PowerShell 7.6 worker support and .NET 10. On macOS, one option is Homebrew:
+
+```bash
+brew tap azure/functions
+brew install azure-functions-core-tools@4 dotnet@10
+export DOTNET_ROOT="$(brew --prefix dotnet@10)/libexec"
+export PATH="$DOTNET_ROOT:$PATH"
+dotnet --list-runtimes
+func --version
+```
+
+In the same shell, copy `api/local.settings.example.json` to the ignored `api/local.settings.json` if it does not already exist. In its `Values` object, set `FUNCTIONS_WORKER_RUNTIME` to `powershell` and the required `FUNCTIONS_WORKER_RUNTIME_VERSION` to `7.6`; the example already contains both. The generic `~7` does not select 7.6. Run `func start` from `api`, and check `GET /api/health`. For Azure, select the worker through the hosting plan's runtime configuration rather than relying on this local setting.
+
+The PowerShell worker exposes the request's `RawBody` separately from the automatically deserialized `Body`; the function validates the raw representation. Easy Auth is not present locally: valid and malformed submissions fail closed with 401 before application body validation, including requests with forged identity headers. Never set the Easy Auth trust or platform variables to simulate authentication on a running host.
 
 Run offline tests with `Invoke-Pester ./tests -Output Detailed`. Pester mocks the authentication boundary for request handling and uses synthetic principals for isolated parsing tests. These tests do **not** validate token cryptography, actual Easy Auth configuration, header stripping, Azure deployment, or live Entra role assignment.
 

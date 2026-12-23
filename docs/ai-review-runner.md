@@ -1,33 +1,33 @@
 # Azure OpenAI review runner
 
-`src/Review/Invoke-ForemanReview.ps1` sends one synthetic or local change JSON file to
-Azure OpenAI Chat Completions and saves a structured Foreman assessment locally.
+`src/Review/Invoke-ForemanReview.ps1` sends a validated Microsoft 365 change request to Azure OpenAI and produces a structured Foreman assessment.
+
+The runner is used by the local PowerShell workflow and the experimental Azure Functions API. For normal use, start with [the local workflow](local-workflow.md).
 
 ## Configuration
 
-Set environment variables for the MVP:
+Set the Azure OpenAI environment variables in your PowerShell session:
 
 ```powershell
-$env:AZURE_OPENAI_ENDPOINT = 'https://YOUR-RESOURCE.openai.azure.com'
-$env:AZURE_OPENAI_DEPLOYMENT = 'YOUR-DEPLOYMENT'
+$env:AZURE_OPENAI_ENDPOINT = 'https://resource.openai.azure.com'
+$env:AZURE_OPENAI_DEPLOYMENT = 'deployment-name'
 $env:AZURE_OPENAI_API_VERSION = '2024-10-21'
-$env:AZURE_OPENAI_AUTH_TOKEN = 'YOUR-BEARER-TOKEN'
+$env:AZURE_OPENAI_API_KEY = 'your-api-key'
 ```
 
-For API-key authentication:
+Alternatively, use a pre-obtained Microsoft Entra bearer token:
 
 ```powershell
-$env:AZURE_OPENAI_API_KEY = 'YOUR-API-KEY'
+$env:AZURE_OPENAI_AUTH_TOKEN = 'your-access-token'
 ```
 
-The runner prefers `AZURE_OPENAI_AUTH_TOKEN` and falls back to
-`AZURE_OPENAI_API_KEY`. A bearer token must already contain the final Microsoft Entra
-access token. The runner does not acquire or refresh Entra credentials.
+The bearer token takes precedence when both credentials are configured.
 
-Never add credentials to source control or prompt text. The runner never writes
-authentication headers or secret values to output.
+The runner does not acquire or refresh tokens. Managed identity authentication is not implemented. Keep credentials out of source control and use approved secret management for hosted deployments.
 
-## Run CHG001
+## Direct execution
+
+From the repository root:
 
 ```powershell
 ./src/Review/Invoke-ForemanReview.ps1 `
@@ -36,28 +36,55 @@ authentication headers or secret values to output.
     -TimeoutSeconds 120
 ```
 
-The runner validates the change, loads the Foreman instructions and review policy,
-and sends no expected-result fixture. Azure OpenAI is instructed to return JSON
-matching the existing change-assessment contract with `strict: true`.
+The runner loads the review policy and AI instructions, submits the change and saves the validated assessment.
 
-The returned JSON is parsed, schema-validated, checked for the submitted change ID,
-limited to documentation/incomplete evidence for this v0.1 workflow, and checked for
-traceable finding evidence. Unsupported AI-generated verified claims are rejected.
+Expected-result fixtures are never included in model requests.
 
-## Tests
+For assessment validation, Markdown reporting and output handling, use the [complete local workflow](local-workflow.md).
+
+## Structured outputs and validation
+
+The runner uses Azure OpenAI Chat Completions with `response_format` and strict `json_schema` output.
+
+Returned assessments must pass:
+
+- JSON parsing and assessment schema validation.
+- Submitted change identity verification.
+- Evidence-integrity and traceability checks.
+- Rejection of unsupported verified-configuration claims.
+
+Model output is not independently verified tenant evidence. Passing validation does not establish semantic correctness.
+
+## Model compatibility
+
+The default API version is `2024-10-21`. Compatibility with newer models is not guaranteed.
+
+The provider schema currently includes constraints such as `minLength`, which may be unsupported by Azure OpenAI structured outputs.
+
+**Compatibility of the exact provider request remains unverified.**
+
+Before adopting a model, test the complete request using synthetic data and verify structured-output acceptance, assessment validation, latency and quota.
+
+Do not weaken Foreman's local assessment schema to accommodate provider limitations.
+
+See [API deployment](api-deployment.md) for the deployment compatibility requirements.
+
+## Tests and limitations
+
+Run offline tests:
 
 ```powershell
 Invoke-Pester ./tests -Output Detailed
 ```
 
-The Pester suite mocks `Invoke-RestMethod`; it does not require Azure access or paid
-model calls.
+The tests use synthetic changes and controlled provider responses. They do not establish live Azure OpenAI compatibility.
 
-## Known limitations
+Current limitations:
 
-- API-key and pre-obtained bearer-token authentication are the only MVP methods.
-- The runner does not obtain or refresh Microsoft Entra tokens.
-- Azure OpenAI deployment/model support for `response_format/json_schema` can vary.
-- Provider responses are never treated as tenant facts.
-- The runner has no retry, response caching, token accounting, or semantic review.
-- Output is advisory and requires human review.
+- API-key or pre-obtained bearer-token authentication only.
+- No automatic token refresh, retries, response caching or token accounting.
+- No independent tenant configuration verification.
+- No automated semantic verification of AI findings.
+- Assessments are advisory and require human review.
+
+See [HTTP API](api.md) for hosted execution and error handling.
