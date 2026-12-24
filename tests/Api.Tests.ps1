@@ -960,8 +960,6 @@ param($ChangeFile, $OutputDirectory, $TimeoutSeconds)
         Copy-Item -Path (Join-Path $root 'api/Modules'), (Join-Path $root 'api/ReviewSubmission') -Destination $stagedApi -Recurse
         $module = Join-Path $stagedApi 'Modules/ForemanApi/ForemanApi.psm1'
         $env:FOREMAN_TRUST_EASY_AUTH = 'true'
-        $env:WEBSITE_AUTH_ENABLED = 'true'
-        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
         $env:FOREMAN_TEST_GATE = 'true'
         $principal = @{ auth_typ = 'aad'; claims = @(@{ typ = 'roles'; val = 'Foreman.Review.Submit' }) } |
             ConvertTo-Json -Depth 5 -Compress
@@ -1087,24 +1085,26 @@ Describe 'Schema validator process lifecycle' {
     }
 }
 
-Describe 'Easy Auth context boundary' {
+Describe 'Synthetic Easy Auth principal interpretation' {
     BeforeAll {
         $script:authVariables = @('FOREMAN_TRUST_EASY_AUTH', 'WEBSITE_AUTH_ENABLED', 'WEBSITE_INSTANCE_ID')
         $script:savedAuthVariables = @{}
         foreach ($name in $script:authVariables) {
             $script:savedAuthVariables[$name] = [Environment]::GetEnvironmentVariable($name)
         }
-        $principal = @{
-            auth_typ = 'aad'
-            claims   = @(@{ typ = 'http://schemas.microsoft.com/ws/2008/06/identity/claims/role'; val = 'Foreman.Review.Submit' })
-        } | ConvertTo-Json -Depth 5 -Compress
-        $script:principalHeader = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($principal))
+        function ConvertTo-PrincipalHeader {
+            param([string]$Json)
+
+            return [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+        }
     }
 
     BeforeEach {
         $env:FOREMAN_TRUST_EASY_AUTH = $null
         $env:WEBSITE_AUTH_ENABLED = $null
         $env:WEBSITE_INSTANCE_ID = $null
+        Mock Invoke-ForemanReviewProcess -ModuleName ForemanApi { throw 'Review must not run.' }
+        Mock Test-ForemanChangeSchema -ModuleName ForemanApi { throw 'Schema validation must not run.' }
     }
 
     AfterAll {
@@ -1113,79 +1113,76 @@ Describe 'Easy Auth context boundary' {
         }
     }
 
-    It 'does not trust caller-supplied identity headers without the hosting boundary' {
-        $request = Get-ApiRequest
-        $request.Headers['x-ms-client-principal'] = $script:principalHeader
-        (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeFalse
-    }
-
-    It 'rejects <condition> before executing the review through the HTTP handler' -ForEach @(
-        @{ condition = 'missing identity'; configured = $false; includePrincipal = $false; status = 401 }
-        @{ condition = 'a forged principal without a trusted boundary'; configured = $false; includePrincipal = $true; status = 401 }
-        @{ condition = 'a trusted principal without the submit role'; configured = $true; includePrincipal = $true; status = 403 }
+    It 'rejects trust flag <flag> with an otherwise valid synthetic principal' -ForEach @(
+        @{ flag = 'missing'; trust = $null }
+        @{ flag = 'false'; trust = 'false' }
+        @{ flag = 'case mismatch'; trust = 'True' }
     ) {
-        Mock Invoke-ForemanReviewProcess -ModuleName ForemanApi { throw 'Review must not run.' }
+        $env:FOREMAN_TRUST_EASY_AUTH = $trust
         $request = Get-ApiRequest
-        if ($configured) {
-            $env:FOREMAN_TRUST_EASY_AUTH = 'true'
-            $env:WEBSITE_AUTH_ENABLED = 'true'
-            $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
-            $principal = @{ auth_typ = 'aad'; claims = @(@{ typ = 'roles'; val = 'Other.Role' }) } |
-                ConvertTo-Json -Depth 5 -Compress
-            $request.Headers['x-ms-client-principal'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($principal))
-        }
-        elseif ($includePrincipal) {
-            $request.Headers['x-ms-client-principal'] = $script:principalHeader
-        }
-        [int](Get-ApiResponse $request).StatusCode | Should -Be $status
+        $request.Headers['x-ms-client-principal'] = ConvertTo-PrincipalHeader '{"auth_typ":"aad","claims":[{"typ":"roles","val":"Foreman.Review.Submit"}]}'
+        (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeFalse
+        [int](Get-ApiResponse $request).StatusCode | Should -Be 401
+        Should -Invoke Test-ForemanChangeSchema -ModuleName ForemanApi -Times 0 -Scope It
         Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
     }
 
-    It 'passes an authorized principal to request validation before executing a review' {
-        Mock Invoke-ForemanReviewProcess -ModuleName ForemanApi { throw 'Review must not run.' }
+    It 'rejects <condition> before validation or review' -ForEach @(
+        @{ condition = 'missing principal header'; header = $null; raw = $true }
+        @{ condition = 'invalid Base64'; header = 'not-base64'; raw = $true }
+        @{ condition = 'invalid JSON'; header = '{invalid'; raw = $false }
+        @{ condition = 'unsupported authentication type'; header = '{"auth_typ":"other","claims":[]}'; raw = $false }
+        @{ condition = 'missing claims'; header = '{"auth_typ":"aad"}'; raw = $false }
+        @{ condition = 'claims as an object'; header = '{"auth_typ":"aad","claims":{"typ":"roles","val":"Foreman.Review.Submit"}}'; raw = $false }
+        @{ condition = 'claims as a string'; header = '{"auth_typ":"aad","claims":"roles"}'; raw = $false }
+        @{ condition = 'a claim with an array value'; header = '{"auth_typ":"aad","claims":[{"typ":"roles","val":["Foreman.Review.Submit"]}]}'; raw = $false }
+        @{ condition = 'a claim missing a value'; header = '{"auth_typ":"aad","claims":[{"typ":"roles"}]}'; raw = $false }
+        @{ condition = 'a malformed claim beside a valid role'; header = '{"auth_typ":"aad","claims":[{"typ":"roles","val":"Foreman.Review.Submit"},{"typ":"roles","val":42}]}'; raw = $false }
+        @{ condition = 'a non-object claim'; header = '{"auth_typ":"aad","claims":["roles"]}'; raw = $false }
+    ) {
         $env:FOREMAN_TRUST_EASY_AUTH = 'true'
-        $env:WEBSITE_AUTH_ENABLED = 'true'
-        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
+        $request = Get-ApiRequest
+        if ($null -ne $header) {
+            $request.Headers['x-ms-client-principal'] = if ($raw) { $header } else { ConvertTo-PrincipalHeader $header }
+        }
+        (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeFalse
+        [int](Get-ApiResponse $request).StatusCode | Should -Be 401
+        Should -Invoke Test-ForemanChangeSchema -ModuleName ForemanApi -Times 0 -Scope It
+        Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
+    }
+
+    It 'rejects <condition> with 403 before validation or review' -ForEach @(
+        @{ condition = 'no role'; claims = '[]' }
+        @{ condition = 'an incorrect role'; claims = '[{"typ":"roles","val":"Other.Role"}]' }
+        @{ condition = 'a role case mismatch'; claims = '[{"typ":"roles","val":"foreman.review.submit"}]' }
+        @{ condition = 'a role claim type case mismatch'; claims = '[{"typ":"Roles","val":"Foreman.Review.Submit"}]' }
+    ) {
+        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
+        $request = Get-ApiRequest
+        $request.Headers['x-ms-client-principal'] = ConvertTo-PrincipalHeader "{`"auth_typ`":`"aad`",`"claims`":$claims}"
+        (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeTrue
+        [int](Get-ApiResponse $request).StatusCode | Should -Be 403
+        Should -Invoke Test-ForemanChangeSchema -ModuleName ForemanApi -Times 0 -Scope It
+        Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
+    }
+
+    It 'passes supported role claim <type> to request validation without Azure hosting variables' -ForEach @(
+        @{ type = 'roles' }
+        @{ type = 'http://schemas.microsoft.com/ws/2008/06/identity/claims/role' }
+    ) {
+        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
         $request = Get-ApiRequest '{malformed'
-        $request.Headers['x-ms-client-principal'] = $script:principalHeader
-        $response = Get-ApiResponse $request
-        [int]$response.StatusCode | Should -Be 400
-        ($response.Body | ConvertFrom-Json).error.code | Should -BeExactly 'invalid_json'
-        Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
-    }
-
-    It 'requires all hosting trust configuration before reading principal claims' -ForEach @(
-        @{ missing = 'FOREMAN_TRUST_EASY_AUTH' }
-        @{ missing = 'WEBSITE_AUTH_ENABLED' }
-        @{ missing = 'WEBSITE_INSTANCE_ID' }
-    ) {
-        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
-        $env:WEBSITE_AUTH_ENABLED = 'true'
-        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
-        [Environment]::SetEnvironmentVariable($missing, $null)
-        $request = Get-ApiRequest
-        $request.Headers['x-ms-client-principal'] = $script:principalHeader
-        (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeFalse
-    }
-
-    It 'extracts a mapped role from an Easy Auth principal when the hosting boundary is configured' {
-        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
-        $env:WEBSITE_AUTH_ENABLED = 'true'
-        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
-        $request = Get-ApiRequest
-        $request.Headers['x-ms-client-principal'] = $script:principalHeader
+        $principal = @{ auth_typ = 'aad'; claims = @(
+            @{ typ = 'roles'; val = 'Other.Role' }
+            @{ typ = $type; val = 'Foreman.Review.Submit' }
+        ) } | ConvertTo-Json -Depth 5 -Compress
+        $request.Headers['x-ms-client-principal'] = ConvertTo-PrincipalHeader $principal
         $identity = Get-ForemanAuthenticationContext $request
         $identity.Authenticated | Should -BeTrue
-        $identity.Roles | Should -Contain 'Foreman.Review.Submit'
-    }
-
-    It 'rejects a malformed principal' {
-        $env:FOREMAN_TRUST_EASY_AUTH = 'true'
-        $env:WEBSITE_AUTH_ENABLED = 'true'
-        $env:WEBSITE_INSTANCE_ID = 'synthetic-instance'
-        $request = Get-ApiRequest
-        $request.Headers['x-ms-client-principal'] = 'not-base64'
-        (Get-ForemanAuthenticationContext $request).Authenticated | Should -BeFalse
+        $identity.Roles | Should -HaveCount 2
+        [int](Get-ApiResponse $request).StatusCode | Should -Be 400
+        Should -Invoke Test-ForemanChangeSchema -ModuleName ForemanApi -Times 0 -Scope It
+        Should -Invoke Invoke-ForemanReviewProcess -ModuleName ForemanApi -Times 0 -Scope It
     }
 }
 

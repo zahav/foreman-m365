@@ -2,7 +2,7 @@
 
 This guide describes a proposed deployment of the existing synchronous API. **No Azure deployment, Easy Auth configuration, or live Azure OpenAI integration has been verified.** Foreman is advisory; it neither approves changes nor modifies a tenant. Keep the application inaccessible to untrusted callers until the acceptance checklist passes.
 
-The [API reference](api.md) describes the request and response contracts, error codes, local tests, and a staging script. This guide does not provision infrastructure.
+The [API reference](api.md) describes the request and response contracts, error codes, and local tests. This guide does not provision infrastructure.
 
 ## Runtime and hosting prerequisites
 
@@ -32,7 +32,7 @@ Configure these on the Function App or through the plan's documented runtime con
 | `FUNCTIONS_REQUEST_BODY_SIZE_LIMIT` | Set a suitable Functions host limit in addition to the application limit; account for earlier gateway limits. |
 | Application Insights connection | Configure `APPLICATIONINSIGHTS_CONNECTION_STRING` or the supported plan-specific equivalent when monitoring is enabled. Protect telemetry access. |
 
-The code additionally requires the platform-provided `WEBSITE_AUTH_ENABLED=true` and a nonempty `WEBSITE_INSTANCE_ID`. **Do not manually set or spoof these platform variables.** Some hosting configurations may not expose them; if so, the API fails closed and that deployment is blocked. These checks are prerequisites, not proof that Easy Auth or ingress is secure.
+The explicit trust flag is an operator assertion, not cryptographic proof that Easy Auth or ingress is secure. Authentication does not depend on `WEBSITE_AUTH_ENABLED` or `WEBSITE_INSTANCE_ID`; do not manufacture platform variables.
 
 ### Azure OpenAI and managed identity
 
@@ -50,7 +50,7 @@ The runner sends either an API key or the supplied bearer token. It does **not**
 2. Define and enable an application role with value exactly `Foreman.Review.Submit` and allowed member type **Applications**. Register the client application, grant it this application permission, and obtain administrator consent. The client requests an app-only access token for the API's `/.default` scope.
 3. Configure [App Service Authentication](https://learn.microsoft.com/en-us/azure/app-service/configure-authentication-provider-aad) for Microsoft Entra ID on the Function App. Restrict issuer to the intended tenant and configure the intended allowed audience or audiences for the token version used. Require token signature, issuer, audience, and expiration validation. Configure claim mapping/token store as needed, and verify that the role reaches the application as either `roles` or the mapped role claim.
 4. Require authentication and select **HTTP 401** for unauthenticated API requests, not a sign-in redirect. Enforce HTTPS. Protect the Function App's public, private, deployment, and other ingress paths so that every request reaching the worker passes through the trusted boundary. Restrict direct worker and administrative access; validate header stripping on every path.
-5. Only after those controls are in place, set `FOREMAN_TRUST_EASY_AUTH=true`. Confirm the platform variables described above are present without setting them manually. The function accepts only an `aad` principal and checks the exact role in the injected `X-MS-CLIENT-PRINCIPAL`; it does not independently validate JWTs.
+5. Only after those controls are in place, set `FOREMAN_TRUST_EASY_AUTH=true`. The function accepts only an `aad` principal and checks the exact role in the injected `X-MS-CLIENT-PRINCIPAL`; it does not independently validate JWTs.
 6. In a protected staging environment, test missing, expired, wrong-issuer, wrong-audience, and invalid-signature tokens; each must be rejected before review execution. Try forged `X-MS-CLIENT-PRINCIPAL` and related headers without a valid token and through every reachable ingress. A valid authenticated client without the role must receive 403; an authorized client must proceed to request validation.
 
 The review trigger uses `authLevel: anonymous` so it does not require a function key; this does **not** permit anonymous review submissions when the required Easy Auth boundary is correctly configured. Never expose a worker that trusts caller-supplied identity headers. Local Pester tests use synthetic principals or mocked authentication and do not verify token validation, actual claims mapping, or deployed header stripping. Never spoof platform variables on a running local host to simulate Easy Auth.
@@ -67,11 +67,30 @@ The review trigger uses `authLevel: anonymous` so it does not require a function
 
 ## Deploy and roll back
 
-1. Obtain an approved, immutable application revision and record the currently running package/image, runtime, configuration, identity, network rules, and rollback owner. Prepare the required Functions host storage, Azure OpenAI deployment, secret access, and network connectivity using the organization's approved process.
-2. Stage a clean Function App root using the copy steps in the [API packaging section](api.md#packaging-and-local-tests). It must contain `host.json`, `profile.ps1`, `requirements.psd1`, `Health/`, `ReviewSubmission/`, `Modules/`, `Invoke-Foreman.ps1`, `src/Review/`, `src/Reporting/`, `src/Evaluation/`, `schemas/`, `agent/instructions.md`, and `policies/change-review.md` as described there. Do not publish only `api/`, and do not include local settings, credentials, real submissions, or test output.
-3. Build or provision the worker environment and dependencies for the **target** OS and architecture. Verify the supported worker, child `pwsh`, Python and `jsonschema`, writable isolated temp root, and all packaged paths in that environment. Keep application files read-only where supported; writable temp storage must be separate.
-4. Configure the settings and Entra/Easy Auth boundary above. Keep ingress restricted while deploying and testing. For code packages, use the [supported deployment method for the selected plan](https://learn.microsoft.com/en-us/azure/azure-functions/functions-deployment-technologies): for example, Functions Core Tools can publish from the staged root using `func azure functionapp publish <function-app-name>`. Flex Consumption uses managed package deployment rather than ordinary ZIP push; Premium and Dedicated support ZIP deployment. For a custom container, build, scan, publish, and deploy an image using the plan's supported container process. Core Tools publishing the code does not install the missing OS or Python dependencies by itself.
-5. Confirm deployment and trigger synchronization using the selected deployment method. Run the acceptance checklist in a restricted staging environment, then promote only after review. A successful health response alone is insufficient. Securely dispose of staging artifacts according to local policy.
+`tools/Deploy-ForemanApi.ps1` builds a fresh, inspectable Function App root from an explicit file allowlist. It includes the host files, both functions, API module, workflow wrapper and runner, assessment validation, Python validator, reporting, two required schemas, instructions, and policy. It excludes local settings, `.env` files, credentials, certificates, test output, Git metadata, review artifacts, expected-result fixtures, and unrelated documentation. It checks required files and copied hashes. Review the package before use; it contains the current working tree, not necessarily a committed revision.
+
+From the repository root, create a package without Azure login or publishing (the output path must not exist):
+
+```powershell
+$repo = (Resolve-Path .).Path
+./tools/Deploy-ForemanApi.ps1 -RepositoryRoot $repo -PackageOnly -OutputDirectory /path/to/new/foreman-package
+```
+
+For publishing, use a current Azure CLI with Flex Consumption support and Azure Functions Core Tools **v4**, authenticate the CLI and select the intended subscription. The helper checks the Core Tools major version but does not enforce an Azure CLI minimum version. It currently supports **Linux Flex Consumption only**, whose [Functions runtime is v4](https://learn.microsoft.com/azure/azure-functions/set-runtime-version); it checks the plan and the configured PowerShell 7.6 worker. Independently verify the subscription, resource group, and app belong to the intended development environment: `-ConfirmDevelopment` is your assertion, not an automatic environment classification. Use `-WhatIf` first; it checks source files and arguments but makes no Azure calls, creates no package, and does not perform Azure preflight.
+
+```powershell
+./tools/Deploy-ForemanApi.ps1 -RepositoryRoot $repo -SubscriptionId '<subscription-id>' `
+    -ResourceGroupName '<development-resource-group>' -FunctionAppName '<development-function-app>' `
+    -Publish -ConfirmDevelopment -WhatIf
+# After independently checking the target, omit -WhatIf and confirm the prompt:
+./tools/Deploy-ForemanApi.ps1 -RepositoryRoot $repo -SubscriptionId '<subscription-id>' `
+    -ResourceGroupName '<development-resource-group>' -FunctionAppName '<development-function-app>' `
+    -Publish -ConfirmDevelopment
+```
+
+The helper verifies the active subscription and target configuration, then invokes `func azure functionapp publish <FunctionAppName> --powershell`; a nonzero exit is failure. Temporary publishing staging is removed by default; `-KeepStaging` retains it, and an explicitly supplied new `-OutputDirectory` is always retained, including after failure. It does not configure Easy Auth, trust, networking, SCM, RBAC, storage, or Azure OpenAI. For restricted networks, arrange approved access to the relevant deployment endpoints, deployment storage, DNS and management plane before publishing; do not weaken restrictions to retry. Check the [plan-specific deployment guidance](https://learn.microsoft.com/azure/azure-functions/functions-deployment-technologies) for other plans or custom containers.
+
+Before deploying, record the approved revision, current package/image, runtime, configuration, network rules and rollback owner. Provision and verify target dependencies separately. After publishing, independently check upload status, function discovery and trigger synchronization, then run health and the acceptance checklist in restricted staging. **A successful publish does not verify Easy Auth enforcement, application-role authorization, Python and `jsonschema`, child PowerShell execution, or Azure OpenAI compatibility.** A health response alone is insufficient. Securely dispose of staging artifacts according to local policy.
 
 **Rollback:** Restrict ingress if a release is unsafe; restore the previously approved immutable package or image and its compatible runtime and configuration using the same supported deployment mechanism. Restore only authorized, environment-appropriate settings and secret references, not expired token values. Where deployment slots are supported and configured, an approved reverse swap may be used; check slot-specific identity, authentication, and network settings before and after the swap. Sync triggers or restart when the deployment method requires it. Re-run health, authentication, role, ingress, and synthetic-review checks, then restore traffic only when they pass. Review cleanup warnings and handle abandoned temporary data safely.
 

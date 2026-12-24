@@ -3,35 +3,41 @@
 function Get-ForemanAuthenticationContext {
     param([Parameter(Mandatory)]$Request)
 
-    if ($env:FOREMAN_TRUST_EASY_AUTH -cne 'true' -or
-        $env:WEBSITE_AUTH_ENABLED -ine 'true' -or
-        [string]::IsNullOrWhiteSpace($env:WEBSITE_INSTANCE_ID)) {
-        return [pscustomobject]@{ Authenticated = $false; Roles = @() }
+    # Trust is explicitly enabled only after deployed Easy Auth verification.
+    if ($env:FOREMAN_TRUST_EASY_AUTH -cne 'true') {
+        return [pscustomobject]@{
+            Authenticated = $false
+            Roles = @()
+        }
     }
 
     $header = $Request.Headers['x-ms-client-principal']
-    if ([string]::IsNullOrWhiteSpace($header)) {
+    if ($header -isnot [string] -or [string]::IsNullOrWhiteSpace($header)) {
         return [pscustomobject]@{ Authenticated = $false; Roles = @() }
     }
 
     try {
-        $decoded = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($header))
-        $principal = ConvertFrom-Json -InputObject $decoded -ErrorAction Stop
+        $decoded = [System.Text.UTF8Encoding]::new($false, $true).GetString([Convert]::FromBase64String($header))
+        $principal = ConvertFrom-Json -InputObject $decoded -NoEnumerate -ErrorAction Stop
     }
     catch {
         return [pscustomobject]@{ Authenticated = $false; Roles = @() }
     }
 
-    if ($principal.auth_typ -ine 'aad' -or $null -eq $principal.claims) {
+    if ($principal -isnot [pscustomobject] -or $principal.auth_typ -isnot [string] -or
+        $principal.auth_typ -ine 'aad' -or $principal.claims -isnot [array]) {
         return [pscustomobject]@{ Authenticated = $false; Roles = @() }
     }
 
-    $roles = @(
-        $principal.claims | Where-Object {
-            $_.typ -ceq 'roles' -or
-            $_.typ -ceq 'http://schemas.microsoft.com/ws/2008/06/identity/claims/role'
-        } | ForEach-Object { $_.val }
-    )
+    $roles = @()
+    foreach ($claim in $principal.claims) {
+        if ($claim -isnot [pscustomobject] -or $claim.typ -isnot [string] -or $claim.val -isnot [string]) {
+            return [pscustomobject]@{ Authenticated = $false; Roles = @() }
+        }
+        if ($claim.typ -ceq 'roles' -or $claim.typ -ceq 'http://schemas.microsoft.com/ws/2008/06/identity/claims/role') {
+            $roles += $claim.val
+        }
+    }
     return [pscustomobject]@{ Authenticated = $true; Roles = $roles }
 }
 

@@ -61,10 +61,10 @@ Deploy only behind [App Service Authentication (Easy Auth)](https://learn.micros
 1. Register an Entra API application with an application ID URI and define an enabled app role with value `Foreman.Review.Submit` and allowed member type `Application`.
 2. Register the calling application, grant it the API's application permission for that role, and grant tenant administrator consent. Obtain an app-only access token for the API's `/.default` scope.
 3. Configure the Function App's Easy Auth provider for the API registration and tenant, its allowed audience(s), and the 401 unauthenticated action. Enable token-store/claims mapping as required by the hosting configuration.
-4. Only after configuring the boundary, set `FOREMAN_TRUST_EASY_AUTH` to the exact value `true` in the Function App. The function also requires the platform-provided `WEBSITE_AUTH_ENABLED=true` and a nonempty `WEBSITE_INSTANCE_ID`. Never manually set or spoof these platform variables to make an unsupported host work.
+4. Only after configuring the boundary, set `FOREMAN_TRUST_EASY_AUTH` to the exact value `true` in the Function App.
 5. Before exposing the app, verify that an authorized app-only token succeeds, that missing, expired, invalid-signature, wrong-issuer and wrong-audience tokens fail, and that a valid token without the role is forbidden. Verify that externally supplied `X-MS-CLIENT-PRINCIPAL` and related headers cannot impersonate a caller on **every** ingress path. Recheck after authentication or ingress changes.
 
-The function trusts the `X-MS-CLIENT-PRINCIPAL` injected by Easy Auth, not claims in a request body or a caller-provided token. It accepts only an `aad` principal and checks the exact role in either the `roles` or mapped role claim type. The [App Service documentation](https://learn.microsoft.com/azure/app-service/configure-authentication-user-identities) states that external requests cannot set these headers when its authentication module is enabled. The environment checks and explicit trust setting are fail-closed prerequisites, **not proof** that Easy Auth, issuer/audience restrictions, or ingress isolation are correctly configured. Some hosting configurations may not expose `WEBSITE_AUTH_ENABLED`; those configurations fail closed and must not be worked around by setting it manually.
+The function trusts the `X-MS-CLIENT-PRINCIPAL` injected by Easy Auth, not claims in a request body or a caller-provided token. It accepts only an `aad` principal and checks the exact role in either the `roles` or mapped role claim type. The [App Service documentation](https://learn.microsoft.com/azure/app-service/configure-authentication-user-identities) states that external requests cannot set these headers when its authentication module is enabled. The explicit trust setting is an operational assertion, **not proof** that Easy Auth, issuer/audience restrictions, or ingress isolation are correctly configured. The function does not depend on `WEBSITE_AUTH_ENABLED` or `WEBSITE_INSTANCE_ID`.
 
 Authentication may reject a request before the function executes. In that case Easy Auth controls the 401 response and its format; the function cannot add its own correlation ID. Global Easy Auth settings may also protect the health route.
 
@@ -100,26 +100,7 @@ The workflow classifies explicit assessment validation failures and provider `Ti
 
 The API baseline is Azure Functions runtime v4 with the PowerShell 7.6 worker, which requires .NET 10 for local worker execution. The API also requires an executable `pwsh` on PATH, Python 3, and the `jsonschema` package. The standalone local CLI continues to support PowerShell 7+. Choose a supported hosting environment that supplies these dependencies. Configure `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_DEPLOYMENT`, and either `AZURE_OPENAI_AUTH_TOKEN` or `AZURE_OPENAI_API_KEY`; `AZURE_OPENAI_API_VERSION` is optional. Manage credentials securely outside source control. The existing runner restricts the endpoint to approved Azure OpenAI hostnames.
 
-The Function App deployment root must include `Invoke-Foreman.ps1`, `src/Review`, `src/Reporting`, `src/Evaluation`, `schemas`, `agent/instructions.md`, and `policies/change-review.md` alongside `host.json`, the function directories, and `Modules`. Publishing only the repository's `api` directory will fail closed with HTTP 500.
-
-For example, from the repository root, stage only the required tracked files in a new temporary directory before publishing:
-
-```powershell
-$stage = Join-Path ([System.IO.Path]::GetTempPath()) ("foreman-api-" + [guid]::NewGuid())
-New-Item -ItemType Directory -Path $stage, "$stage/src/Review", "$stage/src/Reporting", `
-    "$stage/src/Evaluation", "$stage/schemas", "$stage/agent", "$stage/policies" | Out-Null
-Copy-Item ./api/Health, ./api/ReviewSubmission, ./api/Modules -Destination $stage -Recurse
-Copy-Item ./api/host.json, ./api/profile.ps1, ./api/requirements.psd1 -Destination $stage
-Copy-Item ./Invoke-Foreman.ps1 -Destination $stage
-Copy-Item ./src/Review/Invoke-ForemanReview.ps1 -Destination "$stage/src/Review"
-Copy-Item ./src/Reporting/ConvertTo-ForemanReport.ps1 -Destination "$stage/src/Reporting"
-Copy-Item ./src/Evaluation/Test-ForemanAssessment.ps1, ./src/Evaluation/validate_schema.py -Destination "$stage/src/Evaluation"
-Copy-Item ./schemas/change-request.schema.json, ./schemas/change-assessment.schema.json -Destination "$stage/schemas"
-Copy-Item ./agent/instructions.md -Destination "$stage/agent"
-Copy-Item ./policies/change-review.md -Destination "$stage/policies"
-```
-
-Publish from the staged Function App root using the supported deployment mechanism for the chosen hosting plan. Provision Python and `jsonschema` in that runtime separately; staging does not install them. Do not include local settings, credentials, or synthetic test credentials in deployment artifacts.
+The deployment root must contain the API and its review-workflow dependencies; publishing only `api/` fails closed with HTTP 500. Use the allowlisted helper and examples in the [deployment guide](api-deployment.md#deploy-and-roll-back). Staging does not install Python or `jsonschema`.
 
 For local host verification, install Azure Functions Core Tools v4 with PowerShell 7.6 worker support and .NET 10. On macOS, one option is Homebrew:
 
@@ -134,7 +115,7 @@ func --version
 
 In the same shell, copy `api/local.settings.example.json` to the ignored `api/local.settings.json` if it does not already exist. In its `Values` object, set `FUNCTIONS_WORKER_RUNTIME` to `powershell` and the required `FUNCTIONS_WORKER_RUNTIME_VERSION` to `7.6`; the example already contains both. The generic `~7` does not select 7.6. Run `func start` from `api`, and check `GET /api/health`. For Azure, select the worker through the hosting plan's runtime configuration rather than relying on this local setting.
 
-The PowerShell worker exposes the request's `RawBody` separately from the automatically deserialized `Body`; the function validates the raw representation. Easy Auth is not present locally: valid and malformed submissions fail closed with 401 before application body validation, including requests with forged identity headers. Never set the Easy Auth trust or platform variables to simulate authentication on a running host.
+The PowerShell worker exposes the request's `RawBody` separately from the automatically deserialized `Body`; the function validates the raw representation. Easy Auth is not present locally: with trust unset, submissions fail closed with 401 before application body validation, including requests with forged identity headers. Never enable the trust flag on an unprotected local host.
 
 Run offline tests with `Invoke-Pester ./tests -Output Detailed`. Pester mocks the authentication boundary for request handling and uses synthetic principals for isolated parsing tests. These tests do **not** validate token cryptography, actual Easy Auth configuration, header stripping, Azure deployment, or live Entra role assignment.
 
